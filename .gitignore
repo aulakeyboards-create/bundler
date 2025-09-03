@@ -1,0 +1,6 @@
+node_modules
+dist
+references
+package-lock.json
+.env
+my-ink-cli/data/wallets.json
