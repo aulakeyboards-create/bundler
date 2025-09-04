@@ -1,16 +1,15 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import DeployForm from "@/components/deploy/DeployForm";
 
 export default function DeployPage() {
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+    <div className="space-y-4">
       <Card>
         <CardHeader>
           <CardTitle>Deploy</CardTitle>
         </CardHeader>
         <CardContent>
-          <p className="text-sm text-muted-foreground">
-            Deployment UI placeholder.
-          </p>
+          <DeployForm />
         </CardContent>
       </Card>
     </div>

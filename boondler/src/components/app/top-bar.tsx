@@ -6,7 +6,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar"
 import { useAppContext } from "@/contexts/app-context"
 
 export function TopBar() {
-  const { solUsd, isLoading } = useAppContext()
+  const { solUsd, isLoading, wsStatus, wsActive } = useAppContext()
   return (
     <div className="sticky top-0 z-40 w-full">
       <div className="bg-background/80 supports-[backdrop-filter]:backdrop-blur border-b">
@@ -17,7 +17,9 @@ export function TopBar() {
           </div>
           <div className="flex items-center justify-center gap-2">
             <span className="text-sm">Websocket Status:</span>
-            <Badge variant="secondary">Disconnected</Badge>
+            <Badge variant={wsStatus === "connected" ? "default" : wsStatus === "connecting" ? "secondary" : "outline"}>
+              {wsStatus.charAt(0).toUpperCase() + wsStatus.slice(1)}{wsActive ? ` (${wsActive})` : ""}
+            </Badge>
           </div>
           <div className="flex items-center justify-end">
             <span className="text-sm tabular-nums">

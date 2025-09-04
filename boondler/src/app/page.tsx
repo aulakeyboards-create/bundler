@@ -1,6 +1,22 @@
+"use client";
+
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAppContext } from "@/contexts/app-context";
+import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
 
 export default function Home() {
+  const { portfolio, isRefreshingPortfolio, refreshPortfolio, solUsd } = useAppContext();
+
+  const onRefresh = async () => {
+    toast.message("Refreshing portfolio values…");
+    await refreshPortfolio();
+    toast.success("Portfolio refreshed");
+  };
+
+  const totalsUsd = portfolio.totalsUsd;
+  const totalsSol = portfolio.totalsSol;
+
   return (
     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       <Card>
@@ -15,11 +31,31 @@ export default function Home() {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>Status</CardTitle>
+          <div className="flex items-center justify-between">
+            <CardTitle>Status</CardTitle>
+            <Button size="sm" variant="secondary" onClick={onRefresh} disabled={isRefreshingPortfolio}>
+              {isRefreshingPortfolio ? "Refreshing…" : "Refresh"}
+            </Button>
+          </div>
         </CardHeader>
         <CardContent>
-          <div className="h-24 rounded-md border flex items-center justify-center text-sm text-muted-foreground">
-            Placeholder content
+          <div className="rounded-md border p-4 grid grid-cols-2 gap-4">
+            <div>
+              <div className="text-sm text-muted-foreground">Total SOL</div>
+              <div className="text-2xl font-mono tabular-nums">{totalsSol.toFixed(4)}</div>
+            </div>
+            <div>
+              <div className="text-sm text-muted-foreground">Total Value (USD)</div>
+              <div className="text-2xl font-mono tabular-nums">${totalsUsd.toFixed(2)}</div>
+            </div>
+            <div>
+              <div className="text-sm text-muted-foreground">SOL Price (USD)</div>
+              <div className="text-lg font-mono tabular-nums">{typeof solUsd === 'number' ? `$${solUsd.toFixed(2)}` : '—'}</div>
+            </div>
+            <div>
+              <div className="text-sm text-muted-foreground">Last Updated</div>
+              <div className="text-lg font-mono tabular-nums">{portfolio.lastUpdated ? new Date(portfolio.lastUpdated).toLocaleTimeString() : '—'}</div>
+            </div>
           </div>
         </CardContent>
       </Card>

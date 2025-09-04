@@ -4,6 +4,9 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { TopBar } from "@/components/app/top-bar"
 import { AppProvider } from "@/contexts/app-context"
+import { useEffect } from "react"
+import { toast } from "sonner"
+import { useAppContext } from "@/contexts/app-context"
 import {
   Sidebar,
   SidebarContent,
@@ -27,6 +30,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <AppProvider>
+      <AppHotkeys />
       <SidebarProvider>
         <Sidebar
           collapsible="offcanvas"
@@ -83,6 +87,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </SidebarProvider>
     </AppProvider>
   )
+}
+
+function AppHotkeys() {
+  const { refreshPortfolio, isRefreshingPortfolio } = useAppContext()
+  useEffect(() => {
+    const onKeyDown = async (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === "r" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        if (isRefreshingPortfolio) return
+        toast.message("Refreshing portfolio values…")
+        await refreshPortfolio()
+        toast.success("Portfolio refreshed")
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [refreshPortfolio, isRefreshingPortfolio])
+  return null
 }
 
 

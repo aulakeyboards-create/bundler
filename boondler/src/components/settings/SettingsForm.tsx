@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useAppContext, Settings } from "@/contexts/app-context"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
@@ -8,16 +8,79 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
+import { toast } from "sonner"
+import { WSOL_MINT } from "@/lib/constants"
+import { fetchMoralisTokenPrices } from "@/lib/moralis"
+import { fetchSolBalanceLamports } from "@/lib/helius"
+
+type SettingsFormDraft = Pick<Settings, "heliusApiKey" | "moralisApiKey" | "trading" | "transaction">
+
+function getFormFromSettings(s: Settings): SettingsFormDraft {
+  return {
+    heliusApiKey: s.heliusApiKey,
+    moralisApiKey: s.moralisApiKey,
+    trading: s.trading,
+    transaction: s.transaction,
+  }
+}
 
 export function SettingsForm() {
   const { settings, updateSettings } = useAppContext()
 
-  const [draft, setDraft] = useState<Settings>(settings)
+  const [draft, setDraft] = useState<SettingsFormDraft>(getFormFromSettings(settings))
+  const [isTestingApis, setIsTestingApis] = useState(false)
 
-  const isDirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(settings), [draft, settings])
+  // Keep form in sync with external settings changes (avoid overwriting wallets/keypairs)
+  useEffect(() => {
+    setDraft(getFormFromSettings(settings))
+  }, [settings])
 
-  const onSave = () => updateSettings(draft)
-  const onReset = () => setDraft(settings)
+  const isDirty = useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(getFormFromSettings(settings)),
+    [draft, settings]
+  )
+
+  const onSave = () => {
+    // Only update fields from this form; preserve wallets/keypairs
+    updateSettings(draft)
+    toast.success("Settings saved")
+  }
+  const onReset = () => setDraft(getFormFromSettings(settings))
+
+  const onTestApis = async () => {
+    const heliusKey = draft.heliusApiKey?.trim()
+    const moralisKey = draft.moralisApiKey?.trim()
+    if (!heliusKey || !moralisKey) {
+      toast.error("Please enter both Helius and Moralis API keys first")
+      return
+    }
+    setIsTestingApis(true)
+    try {
+      const moralisPromise = fetchMoralisTokenPrices({
+        apiKey: moralisKey,
+        network: "mainnet",
+        addresses: [WSOL_MINT],
+      })
+
+      const heliusPromise = fetchSolBalanceLamports(WSOL_MINT, heliusKey)
+
+      const [moralisRes, heliusRes] = await Promise.allSettled([moralisPromise, heliusPromise])
+
+      if (moralisRes.status === "fulfilled") {
+        toast.success("Moralis OK • Price endpoint reachable")
+      } else {
+        toast.error(`Moralis failed: ${moralisRes.reason?.message ?? "Unknown error"}`)
+      }
+
+      if (heliusRes.status === "fulfilled") {
+        toast.success("Helius OK • getBalance reachable")
+      } else {
+        toast.error(`Helius failed: ${heliusRes.reason?.message ?? "Unknown error"}`)
+      }
+    } finally {
+      setIsTestingApis(false)
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -44,6 +107,11 @@ export function SettingsForm() {
               value={draft.moralisApiKey ?? ""}
               onChange={(e) => setDraft({ ...draft, moralisApiKey: e.target.value })}
             />
+          </div>
+          <div className="flex justify-end">
+            <Button variant="secondary" onClick={onTestApis} disabled={isTestingApis}>
+              {isTestingApis ? "Testing…" : "Test APIs"}
+            </Button>
           </div>
         </CardContent>
       </Card>
@@ -145,7 +213,7 @@ export function SettingsForm() {
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="fee">fee (SOL)</Label>
+            <Label htmlFor="fee">Fee (SOL)</Label>
             <Input
               id="fee"
               type="number"
@@ -162,59 +230,7 @@ export function SettingsForm() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Wallets</CardTitle>
-          <CardDescription>Manage your tracked wallet addresses.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="grid gap-2">
-            {(draft.wallets ?? []).map((w, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                <Input
-                  className="col-span-3"
-                  placeholder="Label"
-                  value={w.label}
-                  onChange={(e) => {
-                    const next = [...(draft.wallets ?? [])]
-                    next[idx] = { ...next[idx], label: e.target.value }
-                    setDraft({ ...draft, wallets: next })
-                  }}
-                />
-                <Input
-                  className="col-span-8"
-                  placeholder="Public Key"
-                  value={w.address}
-                  onChange={(e) => {
-                    const next = [...(draft.wallets ?? [])]
-                    next[idx] = { ...next[idx], address: e.target.value }
-                    setDraft({ ...draft, wallets: next })
-                  }}
-                />
-                <Button
-                  variant="outline"
-                  className="col-span-1"
-                  onClick={() => {
-                    const next = [...(draft.wallets ?? [])]
-                    next.splice(idx, 1)
-                    setDraft({ ...draft, wallets: next })
-                  }}
-                >
-                  Remove
-                </Button>
-              </div>
-            ))}
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                onClick={() => setDraft({ ...draft, wallets: [...(draft.wallets ?? []), { label: "", address: "" }] })}
-              >
-                Add Wallet
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {/* Wallet management lives on the Wallets page */}
 
       <div className="flex gap-3 justify-end">
         <Button variant="outline" onClick={onReset} disabled={!isDirty}>
