@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Slider } from "@/components/ui/slider"
 import { Separator } from "@/components/ui/separator"
+import { useAppContext } from "@/contexts/app-context"
+import { usePumpfunLive } from "@/hooks/use-pumpfun-live"
 
 export function TradingActions({
   mode,
@@ -18,6 +20,8 @@ export function TradingActions({
   feeSol,
   bribeSol,
   multiWallet,
+  selectedMint,
+  selectedAddresses,
   onSubmit,
 }: {
   mode: "buy" | "sell"
@@ -28,17 +32,68 @@ export function TradingActions({
   feeSol: number
   bribeSol: number
   multiWallet: boolean
+  selectedMint: string | null
+  selectedAddresses: string[]
   onSubmit: (params: { mode: "buy" | "sell"; amount: number; kind: "sol" | "percent"; slippage: number }) => void
 }) {
   const [amountInput, setAmountInput] = React.useState("")
   const [percentInput, setPercentInput] = React.useState("")
   const [slippage, setSlippage] = React.useState<number>(defaultSlippagePercent)
 
-  const isSellPercentOnly = multiWallet && mode === "sell"
-  const amountNumber = isSellPercentOnly ? Number(percentInput || 0) : Number(amountInput || 0)
+  // Live price for USD/SOL preview when selling by percent
+  const { portfolio } = useAppContext()
+  const { metrics } = usePumpfunLive(selectedMint)
+  const lastPriceUsdRef = React.useRef<number>(0)
+  const lastPriceSolRef = React.useRef<number>(0)
+  React.useEffect(() => {
+    const u = metrics?.priceUsd
+    if (typeof u === "number" && isFinite(u) && u > 0) lastPriceUsdRef.current = u
+    const s = metrics?.priceSol
+    if (typeof s === "number" && isFinite(s) && s > 0) lastPriceSolRef.current = s
+  }, [metrics?.priceUsd, metrics?.priceSol])
+  React.useEffect(() => {
+    lastPriceUsdRef.current = 0
+    lastPriceSolRef.current = 0
+  }, [selectedMint])
+
+  const amountNumber = mode === "sell" ? Number(percentInput || 0) : Number(amountInput || 0)
+
+  const percentClamped = React.useMemo(() => {
+    const n = Number(percentInput || 0)
+    if (!isFinite(n)) return 0
+    return Math.max(0, Math.min(100, n))
+  }, [percentInput])
+
+  const totalTokensSelected = React.useMemo(() => {
+    if (!selectedMint) return 0
+    return selectedAddresses.reduce((sum, addr) => {
+      const arr = portfolio.tokensByAddress[addr] ?? []
+      const held = arr.find((t) => t.mint === selectedMint)
+      const amt = held ? Number(held.amount || 0) : 0
+      return sum + (isFinite(amt) ? amt : 0)
+    }, 0)
+  }, [portfolio.tokensByAddress, selectedAddresses, selectedMint])
+
+  const tokensToSell = React.useMemo(() => {
+    return totalTokensSelected * (percentClamped / 100)
+  }, [totalTokensSelected, percentClamped])
+
+  const previewUsd = React.useMemo(() => {
+    const price = (typeof metrics?.priceUsd === "number" && metrics.priceUsd > 0)
+      ? metrics.priceUsd
+      : lastPriceUsdRef.current || 0
+    return tokensToSell * price
+  }, [tokensToSell, metrics?.priceUsd])
+
+  const previewSol = React.useMemo(() => {
+    const price = (typeof metrics?.priceSol === "number" && metrics.priceSol > 0)
+      ? metrics.priceSol
+      : lastPriceSolRef.current || 0
+    return tokensToSell * price
+  }, [tokensToSell, metrics?.priceSol])
 
   function setQuickAmount(v: number) {
-    if (isSellPercentOnly) setPercentInput(String(v))
+    if (mode === "sell") setPercentInput(String(v))
     else setAmountInput(String(v))
   }
 
@@ -63,31 +118,22 @@ export function TradingActions({
           </div>
         </TabsContent>
         <TabsContent value="sell" className="space-y-3">
-          {isSellPercentOnly ? (
-            <div className="grid gap-2">
-              <Label htmlFor="sell-percent">Sell (%) per wallet</Label>
-              <Input id="sell-percent" inputMode="decimal" value={percentInput} onChange={(e) => setPercentInput(e.target.value)} placeholder="0" />
-              <div className="flex flex-wrap gap-2 pt-1">
-                {quickPercents.map((p) => (
-                  <Button key={`qp-${p}`} size="sm" variant="secondary" onClick={() => setQuickAmount(p)}>
-                    {p}%
-                  </Button>
-                ))}
-              </div>
+          <div className="grid gap-2">
+            <Label htmlFor="sell-percent">Sell (%) per wallet</Label>
+            <div className="relative">
+              <Input id="sell-percent" inputMode="decimal" value={percentInput} onChange={(e) => setPercentInput(e.target.value)} placeholder="0" className="pr-36" />
+              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground font-mono tabular-nums">
+                ${previewUsd.toFixed(2)} / {previewSol.toFixed(4)} SOL
+              </span>
             </div>
-          ) : (
-            <div className="grid gap-2">
-              <Label htmlFor="sell-amount">Amount (Token)</Label>
-              <Input id="sell-amount" inputMode="decimal" value={amountInput} onChange={(e) => setAmountInput(e.target.value)} placeholder="0.00" />
-              <div className="flex flex-wrap gap-2 pt-1">
-                {quickPercents.map((p) => (
-                  <Button key={`qp-${p}`} size="sm" variant="secondary" onClick={() => setQuickAmount(p)}>
-                    {p}%
-                  </Button>
-                ))}
-              </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {quickPercents.map((p) => (
+                <Button key={`qp-${p}`} size="sm" variant="secondary" onClick={() => setQuickAmount(p)}>
+                  {p}%
+                </Button>
+              ))}
             </div>
-          )}
+          </div>
         </TabsContent>
       </Tabs>
 
@@ -110,7 +156,7 @@ export function TradingActions({
       </div>
 
       <Button className="w-full" variant={mode === "buy" ? "default" : "destructive"}
-        onClick={() => onSubmit({ mode, amount: amountNumber, kind: isSellPercentOnly ? "percent" : mode === "sell" ? "percent" : "sol", slippage })}
+        onClick={() => onSubmit({ mode, amount: amountNumber, kind: mode === "sell" ? "percent" : "sol", slippage })}
       >
         {mode === "buy" ? "Buy" : "Sell"}
       </Button>

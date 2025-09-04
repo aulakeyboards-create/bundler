@@ -1,17 +1,3 @@
-/*
-  CLI using Pump SDK for create, buy, sell and creator fee ops.
-  Usage examples:
-    WALLET_SECRET=... npm run simulate -- create <NAME> <SYMBOL> <URI> [--send]
-    WALLET_SECRET=... npm run simulate -- create-buy <NAME> <SYMBOL> <URI> <SOL> [--slippage=1] [--send]
-    WALLET_SECRET=... npm run simulate -- buy <MINT> <SOL> [--slippage=1] [--send]
-    WALLET_SECRET=... npm run simulate -- sell <MINT> <AMOUNT_RAW> [--slippage=1] [--send]
-    WALLET_SECRET=... npm run simulate -- collect-fees [--send]
-    WALLET_SECRET=... npm run simulate -- creator-balance
-
-  Notes:
-    - RPC endpoint can be provided via RPC_URL, defaults to https://api.devnet.solana.com
-    - SOL arguments accept decimals (e.g. 0.05) and are converted to lamports (BN)
-*/
 
 import "dotenv/config"
 import { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction } from "@solana/web3.js"
@@ -19,6 +5,7 @@ import { Agent as HttpsAgent } from "https"
 import bs58 from "bs58"
 import BN from "bn.js"
 import { PumpSdk, getBuyTokenAmountFromSolAmount, getSellSolAmountFromTokenAmount } from "@pump-fun/pump-sdk"
+import { PumpAmmSdk, canonicalPumpPoolPda } from "@pump-fun/pump-swap-sdk"
 
 function requireEnv(name: string): string {
   const v = process.env[name]
@@ -68,6 +55,7 @@ let globalCache: Cached<any> | null = null
 const buyStateCache = new Map<string, Cached<any>>()
 const sellStateCache = new Map<string, Cached<any>>()
 let blockhashCache: Cached<string> | null = null
+const ammSwapStateCache = new Map<string, Cached<any>>()
 
 function nowMs(): number { return Date.now() }
 function nsDiffMs(startNs: bigint, endNs: bigint): number {
@@ -110,6 +98,19 @@ async function fetchSellStateCached(sdk: PumpSdk, mint: PublicKey, user: PublicK
   const result = await sdk.fetchSellState(mint, user)
   sellStateCache.set(key, { value: result, expiresAtMs: t + ttlMs })
   return { ...result, cacheHit: false }
+}
+
+async function fetchAmmSwapStateCached(ammSdk: PumpAmmSdk, mint: PublicKey, user: PublicKey, ttlMs: number) {
+  const key = `amm|${mint.toBase58()}|${user.toBase58()}`
+  const t = nowMs()
+  const cached = ammSwapStateCache.get(key)
+  if (cached && t < cached.expiresAtMs) {
+    return { swapState: cached.value, cacheHit: true }
+  }
+  const [pool] = canonicalPumpPoolPda(mint)
+  const swapState = await ammSdk.swapSolanaState(pool, user)
+  ammSwapStateCache.set(key, { value: swapState, expiresAtMs: t + ttlMs })
+  return { swapState, cacheHit: false }
 }
 
 async function buildTransactionOnly(
@@ -160,11 +161,14 @@ async function main() {
   const httpAgent = new HttpsAgent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 5000 })
   const connection = new Connection(rpcUrl, { commitment: "processed", httpAgent })
   const sdk = new PumpSdk(connection)
+  const ammSdk = new PumpAmmSdk(connection)
 
   const send = !!parseFlag(argv, "send")
   const slippageStr = parseFlag(argv, "slippage", "1") || "1"
   const slippage = Number(slippageStr)
   if (!isFinite(slippage) || slippage < 0) throw new Error("Invalid --slippage value")
+  const modeStr = (parseFlag(argv, "mode", "pump") || "pump").toLowerCase()
+  const mode: "pump" | "amm" = modeStr === "amm" ? "amm" : "pump"
   const cacheTtlMsStr = parseFlag(argv, "cache-ttl-ms", String(CACHE_TTL_DEFAULT_MS)) || String(CACHE_TTL_DEFAULT_MS)
   const cacheTtlMs = Number(cacheTtlMsStr)
   if (!isFinite(cacheTtlMs) || cacheTtlMs < 0) throw new Error("Invalid --cache-ttl-ms value")
@@ -237,34 +241,65 @@ async function main() {
     const mint = new PublicKey(mintStr)
     const t0 = process.hrtime.bigint()
     const blockhashPromise = fetchBlockhashCached(connection, blockhashTtlMs)
-    const tGlobalStart = process.hrtime.bigint()
-    const globalPromise = fetchGlobalCached(sdk, cacheTtlMs)
-    const tStateStart = process.hrtime.bigint()
-    const statePromise = fetchBuyStateCached(sdk, mint, wallet.publicKey, cacheTtlMs)
-    const [{ global, cacheHit: globalHit }, { bondingCurveAccountInfo, bondingCurve, associatedUserAccountInfo, cacheHit: stateHit }] = await Promise.all([globalPromise, statePromise])
-    const tGlobalEnd = process.hrtime.bigint()
-    const tStateEnd = process.hrtime.bigint()
+    let tGlobalStart = process.hrtime.bigint()
+    let tGlobalEnd = tGlobalStart
+    let tStateStart = process.hrtime.bigint()
+    let tStateEnd = tStateStart
+    let global: any = null
+    let globalHit = false
+    let stateHit = false
+    let bondingCurveAccountInfo: any
+    let bondingCurve: any
+    let associatedUserAccountInfo: any
+    let ammSwap: any
+
+    if (mode === "pump") {
+      tGlobalStart = process.hrtime.bigint()
+      const globalPromise = fetchGlobalCached(sdk, cacheTtlMs)
+      tStateStart = process.hrtime.bigint()
+      const statePromise = fetchBuyStateCached(sdk, mint, wallet.publicKey, cacheTtlMs)
+      const [g, s] = await Promise.all([globalPromise, statePromise])
+      global = g.global; globalHit = g.cacheHit
+      bondingCurveAccountInfo = s.bondingCurveAccountInfo; bondingCurve = s.bondingCurve; associatedUserAccountInfo = s.associatedUserAccountInfo; stateHit = s.cacheHit
+      tGlobalEnd = process.hrtime.bigint()
+      tStateEnd = process.hrtime.bigint()
+    } else {
+      tStateStart = process.hrtime.bigint()
+      const { swapState, cacheHit } = await fetchAmmSwapStateCached(ammSdk, mint, wallet.publicKey, cacheTtlMs)
+      ammSwap = swapState
+      stateHit = cacheHit
+      tStateEnd = process.hrtime.bigint()
+    }
     const solAmount = toLamports(solStr)
-    const tAmtStart = process.hrtime.bigint()
-    const amount = getBuyTokenAmountFromSolAmount({
-      global,
-      feeConfig: null,
-      mintSupply: bondingCurve.tokenTotalSupply,
-      bondingCurve,
-      amount: solAmount,
-    })
-    const tIxsStart = process.hrtime.bigint()
-    const ixs = await sdk.buyInstructions({
-      global,
-      bondingCurveAccountInfo,
-      bondingCurve,
-      associatedUserAccountInfo,
-      mint,
-      user: wallet.publicKey,
-      solAmount,
-      amount,
-      slippage,
-    })
+    let tAmtStart = process.hrtime.bigint()
+    let tIxsStart = process.hrtime.bigint()
+    let tAmtMsOverride: number | null = null
+    let ixs: any[] = []
+    if (mode === "amm") {
+      tAmtStart = process.hrtime.bigint(); tIxsStart = tAmtStart
+      ixs = await ammSdk.buyQuoteInput(ammSwap, solAmount, slippage)
+    } else {
+      tAmtStart = process.hrtime.bigint()
+      const amount = getBuyTokenAmountFromSolAmount({
+        global,
+        feeConfig: null,
+        mintSupply: bondingCurve.tokenTotalSupply,
+        bondingCurve,
+        amount: solAmount,
+      })
+      tIxsStart = process.hrtime.bigint()
+      ixs = await sdk.buyInstructions({
+        global,
+        bondingCurveAccountInfo,
+        bondingCurve,
+        associatedUserAccountInfo,
+        mint,
+        user: wallet.publicKey,
+        solAmount,
+        amount,
+        slippage,
+      })
+    }
     const tIxsEnd = process.hrtime.bigint()
     const tTxStart = process.hrtime.bigint()
     const { blockhash } = await blockhashPromise
@@ -277,13 +312,13 @@ async function main() {
     const tTotalMs = nsDiffMs(t0, tTxEnd)
     const tGlobalMs = nsDiffMs(tGlobalStart, tGlobalEnd)
     const tStateMs = nsDiffMs(tStateStart, tStateEnd)
-    const tAmtMs = nsDiffMs(tAmtStart, tIxsStart)
+    const tAmtMs = tAmtMsOverride ?? nsDiffMs(tAmtStart, tIxsStart)
     const tIxsMs = nsDiffMs(tIxsStart, tIxsEnd)
     const tTxMs = nsDiffMs(tTxStart, tTxEnd)
     const tSimMs = nsDiffMs(tSimStart, tSimEnd)
 
     const simulateStatus = sim.value.err ? "ERROR" : "OK"
-    const cacheStr = `global=${globalHit?"hit":"miss"} | state=${stateHit?"hit":"miss"}`
+    const cacheStr = mode === "amm" ? `amm=${stateHit?"hit":"miss"}` : `global=${globalHit?"hit":"miss"} | state=${stateHit?"hit":"miss"}`
     console.log([
       "",
       "[BUY timing]",
@@ -331,17 +366,30 @@ async function main() {
       bondingCurve,
       amount,
     })
-    const tIxsStart = process.hrtime.bigint()
-    const ixs = await sdk.sellInstructions({
-      global,
-      bondingCurveAccountInfo,
-      bondingCurve,
-      mint,
-      user: wallet.publicKey,
-      amount,
-      solAmount,
-      slippage,
-    })
+    let tIxsStart = process.hrtime.bigint()
+    let tAmtMsOverride: number | null = null
+    let ixs: any[] = []
+    const isAmm = !!bondingCurve.complete
+    if (isAmm) {
+      const tAmmStart = process.hrtime.bigint()
+      const { swapState } = await fetchAmmSwapStateCached(ammSdk, mint, wallet.publicKey, cacheTtlMs)
+      const tAmmEnd = process.hrtime.bigint()
+      tAmtMsOverride = nsDiffMs(tAmmStart, tAmmEnd)
+      tIxsStart = process.hrtime.bigint()
+      ixs = await ammSdk.sellBaseInput(swapState, amount, slippage)
+    } else {
+      tIxsStart = process.hrtime.bigint()
+      ixs = await sdk.sellInstructions({
+        global,
+        bondingCurveAccountInfo,
+        bondingCurve,
+        mint,
+        user: wallet.publicKey,
+        amount,
+        solAmount,
+        slippage,
+      })
+    }
     const tIxsEnd = process.hrtime.bigint()
     const tTxStart = process.hrtime.bigint()
     const { blockhash } = await blockhashPromise
@@ -394,45 +442,86 @@ async function main() {
     const intervalStr = parseFlag(argv, "interval-ms", "100") || "100"
     const repeat = Math.max(1, Math.floor(Number(repeatStr)))
     const intervalMs = Math.max(0, Math.floor(Number(intervalStr)))
-    const solAmountConst = toLamports(solStr)
+    const baseSolAmount = toLamports(solStr)
+    
+    // Function to generate randomized SOL amount within ±0.01 SOL range
+    function getRandomizedSolAmount(): BN {
+      const baseSol = Number(solStr)
+      const minSol = Math.max(0.001, baseSol - 0.01) // Ensure minimum 0.001 SOL
+      const maxSol = baseSol + 0.01
+      const randomSol = Math.random() * (maxSol - minSol) + minSol
+      return toLamports(randomSol.toString())
+    }
 
-    let sumReady = 0, sumGlobal = 0, sumState = 0, sumAmount = 0, sumIxs = 0, sumTx = 0, sumSim = 0
-    let hitsGlobal = 0, hitsState = 0
+    let sumReady = 0, sumGlobal = 0, sumState = 0, sumBlockhash = 0, sumAmount = 0, sumIxs = 0, sumTx = 0, sumSim = 0
+    let hitsGlobal = 0, hitsState = 0, hitsBlockhash = 0
 
     for (let i = 0; i < repeat; i++) {
       const t0 = process.hrtime.bigint()
+      let tGlobalStart = process.hrtime.bigint()
+      let tGlobalEnd = tGlobalStart
+      let tStateStart = process.hrtime.bigint()
+      let tStateEnd = tStateStart
+      const tBlockhashStart = process.hrtime.bigint()
       const blockhashPromise = fetchBlockhashCached(connection, blockhashTtlMs)
-      const tGlobalStart = process.hrtime.bigint()
-      const globalPromise = fetchGlobalCached(sdk, cacheTtlMs)
-      const tStateStart = process.hrtime.bigint()
-      const statePromise = fetchBuyStateCached(sdk, mint, wallet.publicKey, cacheTtlMs)
-      const [{ global, cacheHit: globalHit }, { bondingCurveAccountInfo, bondingCurve, associatedUserAccountInfo, cacheHit: stateHit }] = await Promise.all([globalPromise, statePromise])
-      const tGlobalEnd = process.hrtime.bigint()
-      const tStateEnd = process.hrtime.bigint()
-      const solAmount = solAmountConst
-      const tAmtStart = process.hrtime.bigint()
-      const amount = getBuyTokenAmountFromSolAmount({
-        global,
-        feeConfig: null,
-        mintSupply: bondingCurve.tokenTotalSupply,
-        bondingCurve,
-        amount: solAmount,
-      })
-      const tIxsStart = process.hrtime.bigint()
-      const ixs = await sdk.buyInstructions({
-        global,
-        bondingCurveAccountInfo,
-        bondingCurve,
-        associatedUserAccountInfo,
-        mint,
-        user: wallet.publicKey,
-        solAmount,
-        amount,
-        slippage,
-      })
+      let global: any = null
+      let globalHit = false
+      let stateHit = false
+      let bondingCurveAccountInfo: any
+      let bondingCurve: any
+      let associatedUserAccountInfo: any
+      let ammSwap: any
+      if (mode === "pump") {
+        tGlobalStart = process.hrtime.bigint()
+        const globalPromise = fetchGlobalCached(sdk, cacheTtlMs)
+        tStateStart = process.hrtime.bigint()
+        const statePromise = fetchBuyStateCached(sdk, mint, wallet.publicKey, cacheTtlMs)
+        const [g, s] = await Promise.all([globalPromise, statePromise])
+        global = g.global; globalHit = g.cacheHit
+        bondingCurveAccountInfo = s.bondingCurveAccountInfo; bondingCurve = s.bondingCurve; associatedUserAccountInfo = s.associatedUserAccountInfo; stateHit = s.cacheHit
+        tGlobalEnd = process.hrtime.bigint()
+        tStateEnd = process.hrtime.bigint()
+      } else {
+        tStateStart = process.hrtime.bigint()
+        const { swapState, cacheHit } = await fetchAmmSwapStateCached(ammSdk, mint, wallet.publicKey, cacheTtlMs)
+        ammSwap = swapState
+        stateHit = cacheHit
+        tStateEnd = process.hrtime.bigint()
+      }
+      const tBlockhashEnd = process.hrtime.bigint()
+      const solAmount = getRandomizedSolAmount()
+      let tAmtStart = process.hrtime.bigint()
+      let tIxsStart = process.hrtime.bigint()
+      let tAmtMsOverride: number | null = null
+      let ixs: any[] = []
+      if (mode === "amm") {
+        tAmtStart = process.hrtime.bigint(); tIxsStart = tAmtStart
+        ixs = await ammSdk.buyQuoteInput(ammSwap, solAmount, slippage)
+      } else {
+        tAmtStart = process.hrtime.bigint()
+        const amount = getBuyTokenAmountFromSolAmount({
+          global,
+          feeConfig: null,
+          mintSupply: bondingCurve.tokenTotalSupply,
+          bondingCurve,
+          amount: solAmount,
+        })
+        tIxsStart = process.hrtime.bigint()
+        ixs = await sdk.buyInstructions({
+          global,
+          bondingCurveAccountInfo,
+          bondingCurve,
+          associatedUserAccountInfo,
+          mint,
+          user: wallet.publicKey,
+          solAmount,
+          amount,
+          slippage,
+        })
+      }
       const tIxsEnd = process.hrtime.bigint()
       const tTxStart = process.hrtime.bigint()
-      const { blockhash } = await blockhashPromise
+      const { blockhash, cacheHit: blockhashHit } = await blockhashPromise
       const tx = await buildTransactionOnly(connection, wallet, ixs, [], blockhash)
       const tTxEnd = process.hrtime.bigint()
       const tSimStart = process.hrtime.bigint()
@@ -442,22 +531,29 @@ async function main() {
       const readyMs = nsDiffMs(t0, tTxEnd)
       const globalMs = nsDiffMs(tGlobalStart, tGlobalEnd)
       const stateMs = nsDiffMs(tStateStart, tStateEnd)
-      const amountMs = nsDiffMs(tAmtStart, tIxsStart)
+      const blockhashMs = nsDiffMs(tBlockhashStart, tBlockhashEnd)
+      const amountMs = tAmtMsOverride ?? nsDiffMs(tAmtStart, tIxsStart)
       const ixsMs = nsDiffMs(tIxsStart, tIxsEnd)
       const txMs = nsDiffMs(tTxStart, tTxEnd)
       const simMs = nsDiffMs(tSimStart, tSimEnd)
 
-      sumReady += readyMs; sumGlobal += globalMs; sumState += stateMs; sumAmount += amountMs; sumIxs += ixsMs; sumTx += txMs; sumSim += simMs
+      sumReady += readyMs; sumGlobal += globalMs; sumState += stateMs; sumBlockhash += blockhashMs; sumAmount += amountMs; sumIxs += ixsMs; sumTx += txMs; sumSim += simMs
       if (globalHit) hitsGlobal++
       if (stateHit) hitsState++
+      if (blockhashHit) hitsBlockhash++
 
       const simulateStatus = sim.value.err ? "ERROR" : "OK"
-      const cacheStr = `global=${globalHit?"hit":"miss"} | state=${stateHit?"hit":"miss"}`
+      const cacheStr = mode === "amm"
+        ? `amm=${stateHit?"hit":"miss"} | blockhash=${blockhashHit?"hit":"miss"}`
+        : `global=${globalHit?"hit":"miss"} | state=${stateHit?"hit":"miss"} | blockhash=${blockhashHit?"hit":"miss"}`
+      const actualSolAmount = (solAmount.toNumber() / 1_000_000_000).toFixed(4)
       console.log([
         `\n[loop-buy #${i + 1}]`,
+        `Amount: ${actualSolAmount} SOL (randomized from ${solStr} ±0.01)`,
         `Cache: ${cacheStr}`,
         `- Global fetch: ${ms(globalMs)}`,
         `- State fetch: ${ms(stateMs)}`,
+        `- Blockhash:   ${ms(blockhashMs)}`,
         `- Amount calc: ${ms(amountMs)}`,
         `- Build ixs:   ${ms(ixsMs)}`,
         `- Build tx:    ${ms(txMs)}`,
@@ -480,12 +576,13 @@ async function main() {
       "[loop-buy averages]",
       `- Global fetch: ${ms(sumGlobal/cnt)}`,
       `- State fetch: ${ms(sumState/cnt)}`,
+      `- Blockhash:   ${ms(sumBlockhash/cnt)}`,
       `- Amount calc: ${ms(sumAmount/cnt)}`,
       `- Build ixs:   ${ms(sumIxs/cnt)}`,
       `- Build tx:    ${ms(sumTx/cnt)}`,
       `- Simulate:    ${ms(sumSim/cnt)}`,
       `Ready to send avg: ${ms(sumReady/cnt)}`,
-      `Cache hits: global=${hitsGlobal}/${cnt}, state=${hitsState}/${cnt}`,
+      `Cache hits: global=${hitsGlobal}/${cnt}, state=${hitsState}/${cnt}, blockhash=${hitsBlockhash}/${cnt}`,
     ].join("\n"))
     return
   }

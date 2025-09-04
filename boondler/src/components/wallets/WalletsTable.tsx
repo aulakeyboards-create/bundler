@@ -6,9 +6,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Button } from "@/components/ui/button"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Card, CardContent } from "@/components/ui/card"
-import { fetchMoralisPortfolio, MoralisPortfolio } from "@/lib/moralis"
-import { fetchSolBalanceLamports } from "@/lib/helius"
-import { fetchTokenPrices, PriceMap } from "@/lib/jup"
+import { fetchSolBalanceLamports, fetchWalletTokensHelius } from "@/lib/helius"
+import { fetchTokenPrices, PriceMap, fetchJupTokenMetadataForMints } from "@/lib/jup"
 import { copyText } from "@/lib/clipboard"
 import {
   AlertDialog,
@@ -38,7 +37,7 @@ type WalletRow = {
   sol: number
   usd: number
   expanded: boolean
-  tokens?: MoralisPortfolio["tokens"]
+  tokens?: Array<{ mint: string; amount: string; logo?: string; symbol?: string; name?: string }>
 }
 
 export function WalletsTable() {
@@ -89,24 +88,31 @@ export function WalletsTable() {
     const next = [...rows]
     next[idx] = { ...row, expanded: !row.expanded }
     setRows(next)
-    if (!row.expanded && !row.tokens && settings.moralisApiKey) {
+    if (!row.expanded && !row.tokens) {
       try {
-        const data = await fetchMoralisPortfolio({
-          apiKey: settings.moralisApiKey,
-          address: row.address,
-          network: "mainnet",
-          nftMetadata: false,
-          mediaItems: false,
-          excludeSpam: true,
-        })
-        const tokenMints = [...new Set((data.tokens ?? []).map((t) => t.mint))]
+        const tokens = await fetchWalletTokensHelius({ heliusApiKey: settings.heliusApiKey, address: row.address })
+        const tokenMints = [...new Set((tokens ?? []).map((t) => t.mint))]
+        let meta: Record<string, any> = {}
         if (tokenMints.length) {
-          const priceMap = await fetchTokenPrices(tokenMints)
+          const [priceMap, metaMap] = await Promise.all([
+            fetchTokenPrices(tokenMints).catch(() => ({} as PriceMap)),
+            fetchJupTokenMetadataForMints(tokenMints).catch(() => ({} as Record<string, any>)),
+          ])
           setPrices((p) => ({ ...p, ...priceMap }))
+          meta = metaMap
         }
         setRows((cur) => {
           const updated = [...cur]
-          updated[idx] = { ...updated[idx], tokens: data.tokens }
+          updated[idx] = {
+            ...updated[idx],
+            tokens: (tokens ?? []).map((t) => ({
+              mint: t.mint,
+              amount: t.amount,
+              logo: meta[t.mint]?.icon,
+              symbol: meta[t.mint]?.symbol,
+              name: meta[t.mint]?.name,
+            })),
+          }
           return updated
         })
       } catch {}

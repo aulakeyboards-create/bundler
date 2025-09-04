@@ -42,7 +42,7 @@ type AssetOption = {
 }
 
 export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: WalletTransferDialogProps) {
-  const { settings, portfolio, solUsd, refreshPortfolio } = useAppContext()
+  const { settings, portfolio, solUsd, refreshPortfolio, refreshSolBalances } = useAppContext()
   const tx = useSendTransaction()
   const [selectedAsset, setSelectedAsset] = useState<string>("SOL")
   const [amountInput, setAmountInput] = useState<string>("")
@@ -251,6 +251,11 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
           tipLamports: tipLamports,
         })
       }
+      // Fast-path refresh: update SOL balances for source and destination immediately
+      try {
+        await refreshSolBalances([sourceAddress, destination].filter(Boolean) as string[])
+      } catch {}
+      // Follow with a full portfolio refresh to pick up token movements when Moralis catches up
       await refreshPortfolio()
       onOpenChange(false)
     } catch (e: any) {

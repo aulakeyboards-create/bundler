@@ -22,6 +22,18 @@ export function WalletSelector({
   const wallets = settings.wallets ?? []
   const { portfolio } = useAppContext()
   const { metrics } = usePumpfunLive(selectedMint)
+  // Keep the last non-zero price to avoid flicker/resets when streams reconnect
+  const lastPriceUsdRef = React.useRef<number>(0)
+  React.useEffect(() => {
+    const v = metrics?.priceUsd
+    if (typeof v === "number" && isFinite(v) && v > 0) {
+      lastPriceUsdRef.current = v
+    }
+  }, [metrics?.priceUsd])
+  React.useEffect(() => {
+    // Reset cache when token changes
+    lastPriceUsdRef.current = 0
+  }, [selectedMint])
 
   const allSelected = wallets.length > 0 && selectedAddresses.length === wallets.length
   const indeterminate = selectedAddresses.length > 0 && !allSelected
@@ -53,7 +65,9 @@ export function WalletSelector({
             const tokenArr = (portfolio.tokensByAddress[w.address] ?? [])
             const held = tokenArr.find((t) => t.mint === selectedMint)
             const amountTokens = held ? Number(held.amount || 0) : 0
-            const priceUsd = metrics?.priceUsd ?? 0
+            const priceUsd = (typeof metrics?.priceUsd === "number" && metrics.priceUsd > 0)
+              ? metrics.priceUsd
+              : lastPriceUsdRef.current || 0
             const valueUsd = amountTokens * priceUsd
             const totalSupplyRaw = metrics?.curve?.tokenTotalSupply
             const totalSupplyTokens = typeof totalSupplyRaw === "bigint" ? Number(totalSupplyRaw) / 1_000_000 : 1_000_000_000

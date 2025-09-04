@@ -2,9 +2,9 @@
 
 import React from "react"
 import { JUP_PRICE_API, WSOL_MINT } from "@/lib/constants"
-import { fetchSolBalanceLamports } from "@/lib/helius"
-import { fetchMoralisPortfolio, MoralisPortfolio } from "@/lib/moralis"
-import { fetchTokenPrices, PriceMap } from "@/lib/jup"
+import { fetchSolBalanceLamports, fetchWalletTokensHelius } from "@/lib/helius"
+import { MoralisPortfolio } from "@/lib/moralis"
+import { fetchTokenPrices, PriceMap, fetchJupTokenMetadataForMints } from "@/lib/jup"
 
 type AppContextValue = {
   solUsd: number | null
@@ -35,6 +35,8 @@ type AppContextValue = {
   }
   isRefreshingPortfolio: boolean
   refreshPortfolio: () => Promise<void>
+  // Targeted SOL balance refresh for one or more wallets
+  refreshSolBalances: (addresses: string | string[]) => Promise<void>
 }
 
 type QuickAmounts = {
@@ -44,12 +46,13 @@ type QuickAmounts = {
 
 export type Settings = {
   heliusApiKey: string
-  moralisApiKey?: string
   wallets?: Array<{ label: string; address: string }>
   keypairs?: Array<{ label: string; address: string; secret: string }>
   trading: {
     quickAmounts: QuickAmounts
     defaultSlippagePercent: number
+    // Persist the last selected trading token mint for UX continuity
+    selectedMint?: string | null
   }
   transaction: {
     bribe: number
@@ -100,6 +103,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     isRefreshingPortfolio: false,
     refreshPortfolio: async () => {},
+    refreshSolBalances: async () => {},
   })
 
   // After mount, hydrate settings and deploy draft from localStorage (client-only)
@@ -205,31 +209,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         lamportsByAddress[w.address] = lamports[i] ?? 0
       })
 
-      // Fetch tokens per wallet via Moralis if key present
+      // Fetch tokens per wallet via Helius (parsed token accounts)
       let tokensByAddress: Record<string, MoralisPortfolio["tokens"]> = {}
-      if (state.settings.moralisApiKey) {
-        const portfolios = await Promise.all(
-          wallets.map((w) =>
-            fetchMoralisPortfolio({
-              apiKey: state.settings.moralisApiKey!,
-              address: w.address,
-              network: "mainnet",
-              nftMetadata: false,
-              mediaItems: false,
-              excludeSpam: true,
-            }).catch(() => ({
-              nativeBalance: { lamports: "0", solana: "0" },
-              tokens: [],
-              nfts: [],
-            } as MoralisPortfolio))
-          )
-        )
-        portfolios.forEach((p, i) => {
-          tokensByAddress[wallets[i].address] = p.tokens ?? []
-        })
-      }
+      const tokenLists = await Promise.all(
+        wallets.map((w) => fetchWalletTokensHelius({ heliusApiKey: state.settings.heliusApiKey, address: w.address }).catch(() => []))
+      )
+      tokenLists.forEach((tokens, i) => {
+        tokensByAddress[wallets[i].address] = tokens
+      })
 
-      // Collect unique token mints and fetch prices
+      // Collect unique token mints
       const uniqueMints = Array.from(
         new Set(
           Object.values(tokensByAddress)
@@ -237,11 +226,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             .map((t) => t.mint)
         )
       )
+      // Fetch prices and metadata in parallel (non-blocking errors)
       let tokenPrices: PriceMap = {}
+      let tokenMeta: Record<string, any> = {}
       if (uniqueMints.length) {
-        try {
-          tokenPrices = await fetchTokenPrices(uniqueMints)
-        } catch {}
+        const [prices, meta] = await Promise.all([
+          fetchTokenPrices(uniqueMints).catch(() => ({} as PriceMap)),
+          fetchJupTokenMetadataForMints(uniqueMints).catch(() => ({} as Record<string, any>)),
+        ])
+        tokenPrices = prices
+        tokenMeta = meta
       }
 
       // Compute totals
@@ -263,7 +257,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...s,
         portfolio: {
           lamportsByAddress,
-          tokensByAddress,
+          tokensByAddress: Object.fromEntries(
+            Object.entries(tokensByAddress).map(([addr, arr]) => [
+              addr,
+              (arr || []).map((t) => ({
+                ...t,
+                name: t.name || tokenMeta[t.mint]?.name || t.name,
+                symbol: t.symbol || tokenMeta[t.mint]?.symbol || t.symbol,
+                logo: t.logo || tokenMeta[t.mint]?.icon || t.logo,
+              })),
+            ])
+          ),
           tokenPrices,
           totalsUsd,
           totalsSol: totalSol,
@@ -274,7 +278,51 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       setState((s) => ({ ...s, isRefreshingPortfolio: false }))
     }
-  }, [state.settings.wallets, state.settings.heliusApiKey, state.settings.moralisApiKey, state.solUsd])
+  }, [state.settings.wallets, state.settings.heliusApiKey, state.solUsd])
+
+  // Targeted SOL balance refresh without waiting on Moralis token data
+  const refreshSolBalances = React.useCallback(async (addresses: string | string[]) => {
+    const list = Array.isArray(addresses) ? addresses : [addresses]
+    const helius = state.settings.heliusApiKey
+    if (!helius || list.length === 0) return
+    try {
+      const lamportsList = await Promise.all(
+        list.map((addr) => fetchSolBalanceLamports(addr, helius).catch(() => null))
+      )
+      setState((s) => {
+        const lamportsByAddress: Record<string, number> = { ...s.portfolio.lamportsByAddress }
+        list.forEach((addr, i) => {
+          const v = lamportsList[i]
+          if (typeof v === "number" && isFinite(v as number)) lamportsByAddress[addr] = v as number
+        })
+        const tokensByAddress = s.portfolio.tokensByAddress
+        const tokenPrices = s.portfolio.tokenPrices
+        const totalSol = Object.values(lamportsByAddress).reduce((sum, l) => sum + l, 0) / 1_000_000_000
+        const solUsd = s.solUsd ?? 0
+        const tokensUsd = Object.values(tokensByAddress).reduce((walletSum, arr) => {
+          return (
+            walletSum +
+            (arr ?? []).reduce((sum, t) => {
+              const price = tokenPrices[t.mint]?.usdPrice ?? 0
+              return sum + Number(t.amount) * price
+            }, 0)
+          )
+        }, 0)
+        const totalsUsd = totalSol * solUsd + tokensUsd
+        return {
+          ...s,
+          portfolio: {
+            lamportsByAddress,
+            tokensByAddress,
+            tokenPrices,
+            totalsUsd,
+            totalsSol: totalSol,
+            lastUpdated: Date.now(),
+          },
+        }
+      })
+    } catch {}
+  }, [state.settings.heliusApiKey])
 
   const updateSettings = React.useCallback((next: Partial<Settings>) => {
     setState((s) => {
@@ -309,13 +357,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...s,
       updateSettings,
       refreshPortfolio,
+      refreshSolBalances,
       updateDeployDraft,
       resetDeployDraft,
       wsBegin,
       wsConnected,
       wsEnd,
     }))
-  }, [updateSettings, refreshPortfolio, updateDeployDraft, resetDeployDraft, wsBegin, wsConnected, wsEnd])
+  }, [updateSettings, refreshPortfolio, refreshSolBalances, updateDeployDraft, resetDeployDraft, wsBegin, wsConnected, wsEnd])
 
   // Auto-refresh portfolio when dependencies change
   React.useEffect(() => {
@@ -394,12 +443,12 @@ function getDefaultDeployDraft(): DeployDraft {
 function getDefaultSettings(): Settings {
   return {
     heliusApiKey: "",
-    moralisApiKey: "",
     wallets: [],
     keypairs: [],
     trading: {
       quickAmounts: { sol: [0.1, 0.25, 0.5], percent: [25, 50, 75] },
       defaultSlippagePercent: 1,
+      selectedMint: null,
     },
     transaction: {
       bribe: 0.001,

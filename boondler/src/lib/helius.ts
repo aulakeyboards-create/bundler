@@ -4,6 +4,8 @@ import {
   createAssociatedTokenAccountInstruction,
   createTransferCheckedInstruction,
   getAssociatedTokenAddress,
+  TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token"
 
 export async function fetchSolBalanceLamports(address: string, heliusApiKey: string): Promise<number> {
@@ -252,6 +254,72 @@ export async function estimateSolTransferTotalFeesLamports(args: {
   const priorityFee = microLamportsPerCU > 0 ? Math.floor((unitsConsumed * microLamportsPerCU) / 1_000_000) : 0
   const total = baseFee + priorityFee
   return { baseFee, priorityFee, total, unitsConsumed }
+}
+
+// --- Portfolio helpers via Helius RPC ---
+export type HeliusParsedTokenAccount = {
+  pubkey: string
+  mint: string
+  amountRaw: string
+  decimals: number
+}
+
+async function rpcCall<T>(heliusApiKey: string, body: any): Promise<T> {
+  const url = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`
+  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  if (!res.ok) throw new Error(`Helius RPC error ${res.status}`)
+  const json = await res.json()
+  return json as T
+}
+
+async function fetchTokenAccountsByOwnerParsed(args: { heliusApiKey: string; owner: string; programId: string }): Promise<HeliusParsedTokenAccount[]> {
+  const { heliusApiKey, owner, programId } = args
+  type Resp = { result?: { value?: Array<{ pubkey: string; account: { data: { parsed: { info: any } } } }> } }
+  const body = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "getTokenAccountsByOwner",
+    params: [owner, { programId }, { encoding: "jsonParsed", commitment: "processed" }],
+  }
+  const json = await rpcCall<Resp>(heliusApiKey, body)
+  const arr = json?.result?.value ?? []
+  const out: HeliusParsedTokenAccount[] = []
+  for (const it of arr) {
+    try {
+      const info = (it as any).account.data.parsed.info
+      const mint = String(info.mint)
+      const tokenAmount = info.tokenAmount
+      const amountRaw = String(tokenAmount.amount)
+      const decimals = Number(tokenAmount.decimals)
+      out.push({ pubkey: String((it as any).pubkey), mint, amountRaw, decimals })
+    } catch {}
+  }
+  return out
+}
+
+export async function fetchWalletTokensHelius(args: { heliusApiKey: string; address: string }): Promise<import("@/lib/moralis").MoralisPortfolio["tokens"]> {
+  const { heliusApiKey, address } = args
+  const [t0, t22] = await Promise.all([
+    fetchTokenAccountsByOwnerParsed({ heliusApiKey, owner: address, programId: TOKEN_PROGRAM_ID.toBase58() }),
+    fetchTokenAccountsByOwnerParsed({ heliusApiKey, owner: address, programId: TOKEN_2022_PROGRAM_ID.toBase58() }).catch(() => []),
+  ])
+  const all = [...t0, ...t22]
+  const tokens = all
+    .filter((a) => a.amountRaw && a.amountRaw !== "0")
+    .map((a) => {
+      const amountNum = Number(a.amountRaw) / Math.pow(10, a.decimals)
+      return {
+        associatedTokenAddress: a.pubkey,
+        mint: a.mint,
+        amountRaw: a.amountRaw,
+        amount: String(amountNum),
+        decimals: a.decimals,
+        name: undefined,
+        symbol: undefined,
+        logo: undefined,
+      }
+    })
+  return tokens
 }
 
 

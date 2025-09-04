@@ -10,15 +10,13 @@ import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
 import { toast } from "sonner"
 import { WSOL_MINT } from "@/lib/constants"
-import { fetchMoralisTokenPrices } from "@/lib/moralis"
 import { fetchSolBalanceLamports } from "@/lib/helius"
 
-type SettingsFormDraft = Pick<Settings, "heliusApiKey" | "moralisApiKey" | "trading" | "transaction">
+type SettingsFormDraft = Pick<Settings, "heliusApiKey" | "trading" | "transaction">
 
 function getFormFromSettings(s: Settings): SettingsFormDraft {
   return {
     heliusApiKey: s.heliusApiKey,
-    moralisApiKey: s.moralisApiKey,
     trading: s.trading,
     transaction: s.transaction,
   }
@@ -49,29 +47,14 @@ export function SettingsForm() {
 
   const onTestApis = async () => {
     const heliusKey = draft.heliusApiKey?.trim()
-    const moralisKey = draft.moralisApiKey?.trim()
-    if (!heliusKey || !moralisKey) {
-      toast.error("Please enter both Helius and Moralis API keys first")
+    if (!heliusKey) {
+      toast.error("Please enter Helius API key first")
       return
     }
     setIsTestingApis(true)
     try {
-      const moralisPromise = fetchMoralisTokenPrices({
-        apiKey: moralisKey,
-        network: "mainnet",
-        addresses: [WSOL_MINT],
-      })
-
       const heliusPromise = fetchSolBalanceLamports(WSOL_MINT, heliusKey)
-
-      const [moralisRes, heliusRes] = await Promise.allSettled([moralisPromise, heliusPromise])
-
-      if (moralisRes.status === "fulfilled") {
-        toast.success("Moralis OK • Price endpoint reachable")
-      } else {
-        toast.error(`Moralis failed: ${moralisRes.reason?.message ?? "Unknown error"}`)
-      }
-
+      const [heliusRes] = await Promise.allSettled([heliusPromise])
       if (heliusRes.status === "fulfilled") {
         toast.success("Helius OK • getBalance reachable")
       } else {
@@ -97,15 +80,6 @@ export function SettingsForm() {
               placeholder="Enter Helius API Key"
               value={draft.heliusApiKey}
               onChange={(e) => setDraft({ ...draft, heliusApiKey: e.target.value })}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="moralis">Moralis API Key</Label>
-            <Input
-              id="moralis"
-              placeholder="Enter Moralis API Key"
-              value={draft.moralisApiKey ?? ""}
-              onChange={(e) => setDraft({ ...draft, moralisApiKey: e.target.value })}
             />
           </div>
           <div className="flex justify-end">

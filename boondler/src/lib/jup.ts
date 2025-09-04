@@ -43,4 +43,27 @@ export async function searchJupTokens(query: string): Promise<JupTokenSearchItem
   }))
 }
 
+export async function fetchJupTokenMetadataForMints(mints: string[]): Promise<Record<string, JupTokenSearchItem>> {
+  if (!mints.length) return {}
+  const url = new URL("https://tokens.jup.ag/token-metadata")
+  url.searchParams.set("ids", mints.join(","))
+  const res = await fetch(url.toString(), { cache: "no-store" })
+  if (!res.ok) return {}
+  const data = (await res.json()) as any[]
+  const map: Record<string, JupTokenSearchItem> = {}
+  for (const d of data || []) {
+    const id = String(d.address || d.id)
+    if (!id) continue
+    map[id] = {
+      id,
+      name: String(d.name || ""),
+      symbol: String(d.symbol || ""),
+      icon: d.logoURI || d.icon || null,
+      decimals: typeof d.decimals === "number" ? d.decimals : undefined,
+      mcap: undefined,
+    }
+  }
+  return map
+}
+
 
