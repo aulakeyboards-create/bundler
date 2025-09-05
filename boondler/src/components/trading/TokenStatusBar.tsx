@@ -10,11 +10,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useAppContext } from "@/contexts/app-context"
-import { WSOL_MINT } from "@/lib/constants"
+import { WSOL_MINT, WSOL_LOGO_URL, GECKOTERMINAL_POOLS_BASE, GECKOTERMINAL_TOKENS_BASE, GECKOTERMINAL_PARAMS, PROGRESS_DISPLAY_DECIMALS, SLIDER_MIN_PERCENT, SLIDER_MAX_PERCENT } from "@/lib/constants"
 import { searchJupTokens } from "@/lib/jup"
 import { usePumpfunLive } from "@/hooks/use-pumpfun-live"
 import { deriveCanonicalPumpPoolPda } from "@/lib/pumpfun"
-import { PublicKey } from "@solana/web3.js"
+import { formatNumberCompact, safePublicKey } from "@/lib/utils"
 
 export type TokenMeta = {
   mint: string
@@ -36,7 +36,6 @@ export function TokenStatusBar({
   const { portfolio, wsBegin, wsEnd, wsConnected } = useAppContext()
   const [open, setOpen] = React.useState(false)
   const [search, setSearch] = React.useState("")
-  const WSOL_LOGO_URL = "/sol.png"
 
   const portfolioTokens: TokenMeta[] = React.useMemo(() => {
     const map: Record<string, TokenMeta> = {}
@@ -80,8 +79,10 @@ export function TokenStatusBar({
     } as TokenMeta
   }, [allTokens, jupResults, selectedMint])
 
+  // Keep last selected meta if needed in future to avoid flicker (currently not used)
+
   // Live marketcap via Pump.fun
-  const { metrics, isLoading: liveLoading, error: liveError } = usePumpfunLive(selectedMint)
+  const { metrics, isLoading: liveLoading } = usePumpfunLive(selectedMint)
   React.useEffect(() => {
     if (!selectedMint) return
     wsBegin()
@@ -98,33 +99,34 @@ export function TokenStatusBar({
   const bondingProgress = React.useMemo(() => {
     const p = metrics?.progressPercent
     if (typeof p === "number" && isFinite(p)) {
-      return Math.max(0, Math.min(100, p))
+      return Math.max(SLIDER_MIN_PERCENT, Math.min(SLIDER_MAX_PERCENT, p))
     }
     return null
   }, [metrics?.progressPercent])
 
   // Compute Axiom pair address from live AMM data if available, otherwise derive the canonical PDA
   const axiomPairAddress = React.useMemo(() => {
-    try {
-      const pool = metrics?.amm?.pool as any
-      if (pool && typeof pool.toBase58 === "function") return pool.toBase58()
-    } catch {}
-    try {
-      if (selectedMint) return deriveCanonicalPumpPoolPda({ mint: new PublicKey(selectedMint) }).toBase58()
-    } catch {}
+    const pool = metrics?.amm?.pool as any
+    if (pool && typeof pool.toBase58 === "function") return pool.toBase58()
+    if (selectedMint) {
+      const pk = safePublicKey(selectedMint)
+      if (pk) {
+        try {
+          return deriveCanonicalPumpPoolPda({ mint: pk }).toBase58()
+        } catch {}
+      }
+    }
     return null
   }, [metrics, selectedMint])
 
   const geckoSrc = React.useMemo(() => {
-    const params = "?embed=1&info=0&swaps=0&light_chart=0&chart_type=market_cap&resolution=5m&bg_color=111827"
+    const params = GECKOTERMINAL_PARAMS
     // Prefer real AMM pool if present; otherwise fall back to token page (works for bonding curve)
-    try {
-      const pool = metrics?.amm?.pool as any
-      if (pool && typeof pool.toBase58 === "function") {
-        return `https://www.geckoterminal.com/solana/pools/${pool.toBase58()}${params}`
-      }
-    } catch {}
-    if (selectedMint) return `https://www.geckoterminal.com/solana/tokens/${selectedMint}${params}`
+    const pool = metrics?.amm?.pool as any
+    if (pool && typeof pool.toBase58 === "function") {
+      return `${GECKOTERMINAL_POOLS_BASE}${pool.toBase58()}${params}`
+    }
+    if (selectedMint) return `${GECKOTERMINAL_TOKENS_BASE}${selectedMint}${params}`
     return null
   }, [metrics, selectedMint])
 
@@ -206,7 +208,7 @@ export function TokenStatusBar({
                 <div className="h-1.5 bg-muted rounded-full overflow-hidden flex-1">
                   <div className="h-full bg-green-500" style={{ width: `${bondingProgress}%` }} />
                 </div>
-                <div className="text-xs tabular-nums font-mono">{bondingProgress.toFixed(1)}%</div>
+                <div className="text-xs tabular-nums font-mono">{bondingProgress.toFixed(PROGRESS_DISPLAY_DECIMALS)}%</div>
               </div>
             )}
           </div>
@@ -315,13 +317,6 @@ export function TokenStatusBar({
   )
 }
 
-function formatNumberCompact(value: number): string {
-  try {
-    const f = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 })
-    return f.format(value)
-  } catch {
-    return String(value)
-  }
-}
+// moved to utils
 
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useAppContext } from "@/contexts/app-context"
-import { subscribePumpfunAuto, LiveMetrics } from "@/lib/pumpfun"
+import { subscribePumpfunAuto } from "@/lib/pumpfun"
+import type { LiveMetrics } from "@/lib/types"
 
 export type UsePumpfunLiveResult = {
   metrics: LiveMetrics | null
@@ -14,6 +15,14 @@ export function usePumpfunLive(mint: string | null): UsePumpfunLiveResult {
   const [isLoading, setIsLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const unsubRef = useRef<null | (() => Promise<void>)>(null)
+  const lastSolUsdRef = useRef<number>(0)
+
+  // Keep the latest SOL/USD for consistent USD computations
+  useEffect(() => {
+    if (typeof solUsd === "number" && isFinite(solUsd) && solUsd > 0) {
+      lastSolUsdRef.current = solUsd
+    }
+  }, [solUsd])
 
   const getSolUsd = useMemo(() => {
     return async () => {
@@ -37,10 +46,14 @@ export function usePumpfunLive(mint: string | null): UsePumpfunLiveResult {
           mint,
           options: { heliusApiKey: settings.heliusApiKey, getSolUsd },
           onUpdate: (m) => {
-            const solPrice = typeof solUsd === "number" ? solUsd : 0
-            const priceUsd = m.priceSol * solPrice
-            const marketCapUsd = m.marketCapSol * solPrice
-            setMetrics({ ...m, priceUsd, marketCapUsd })
+            const solPrice = lastSolUsdRef.current || 0
+            const nextPriceUsd = solPrice > 0 ? m.priceSol * solPrice : undefined
+            const nextMcapUsd = solPrice > 0 ? m.marketCapSol * solPrice : undefined
+            setMetrics((prev) => ({
+              ...m,
+              priceUsd: (nextPriceUsd && isFinite(nextPriceUsd) && nextPriceUsd > 0) ? nextPriceUsd : (prev?.priceUsd ?? undefined),
+              marketCapUsd: (nextMcapUsd && isFinite(nextMcapUsd) && nextMcapUsd > 0) ? nextMcapUsd : (prev?.marketCapUsd ?? undefined),
+            }))
           },
         })
         unsubRef.current = unsub

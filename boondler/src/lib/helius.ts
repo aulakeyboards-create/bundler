@@ -1,4 +1,4 @@
-import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js"
+import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js"
 import bs58 from "bs58"
 import {
   createAssociatedTokenAccountInstruction,
@@ -7,6 +7,9 @@ import {
   TOKEN_PROGRAM_ID,
   TOKEN_2022_PROGRAM_ID,
 } from "@solana/spl-token"
+import { getHeliusConnection, heliusRpcCall, getBlockhashCached } from "@/lib/rpc"
+import { LAMPORTS_PER_SOL, MICRO_LAMPORTS_PER_LAMPORT, COMPUTE_UNITS_DEFAULT } from "@/lib/constants"
+import { addPriorityFee } from "@/lib/tx"
 
 export async function fetchSolBalanceLamports(address: string, heliusApiKey: string): Promise<number> {
   const url = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`
@@ -25,10 +28,6 @@ export async function fetchSolBalanceLamports(address: string, heliusApiKey: str
   return json?.result?.value ?? 0
 }
 
-function getConnection(heliusApiKey: string): Connection {
-  return new Connection(`https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`, "confirmed")
-}
-
 function keypairFromSecretBase58(secret: string): Keypair {
   return Keypair.fromSecretKey(bs58.decode(secret))
 }
@@ -45,25 +44,18 @@ export async function sendSolTransfer(args: {
   onProgress?: ProgressCallback
 }): Promise<string> {
   const { heliusApiKey, fromSecretBase58, toAddress, amountSol, tipLamports = 0, onProgress } = args
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "confirmed")
   const from = keypairFromSecretBase58(fromSecretBase58)
   const to = new PublicKey(toAddress)
-  const lamports = Math.floor(amountSol * 1_000_000_000)
+  const lamports = Math.floor(amountSol * LAMPORTS_PER_SOL)
 
   const tx = new Transaction()
-  if (tipLamports > 0) {
-    // Set a higher compute unit price as a tip. Approximate CU to 200k.
-    const computeUnits = 200_000
-    const microLamportsTotal = Math.max(0, Math.floor(tipLamports * 1_000_000))
-    const microLamportsPerCU = Math.max(1, Math.floor(microLamportsTotal / computeUnits))
-    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }))
-    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: microLamportsPerCU }))
-  }
+  addPriorityFee(tx, tipLamports)
   tx.add(
     SystemProgram.transfer({ fromPubkey: from.publicKey, toPubkey: to, lamports })
   )
   tx.feePayer = from.publicKey
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash()
+  const { blockhash, lastValidBlockHeight } = await getBlockhashCached(connection)
   tx.recentBlockhash = blockhash
   tx.sign(from)
   onProgress?.("sending")
@@ -87,7 +79,7 @@ export async function sendSplTransfer(args: {
   onProgress?: ProgressCallback
 }): Promise<string> {
   const { heliusApiKey, fromSecretBase58, toAddress, mintAddress, amount, decimals, tipLamports = 0, onProgress } = args
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "confirmed")
   const from = keypairFromSecretBase58(fromSecretBase58)
   const to = new PublicKey(toAddress)
   const mint = new PublicKey(mintAddress)
@@ -96,13 +88,7 @@ export async function sendSplTransfer(args: {
   const toAta = await getAssociatedTokenAddress(mint, to)
 
   const tx = new Transaction()
-  if (tipLamports > 0) {
-    const computeUnits = 200_000
-    const microLamportsTotal = Math.max(0, Math.floor(tipLamports * 1_000_000))
-    const microLamportsPerCU = Math.max(1, Math.floor(microLamportsTotal / computeUnits))
-    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }))
-    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: microLamportsPerCU }))
-  }
+  addPriorityFee(tx, tipLamports)
 
   const toAtaInfo = await connection.getAccountInfo(toAta)
   if (!toAtaInfo) {
@@ -123,7 +109,7 @@ export async function sendSplTransfer(args: {
   )
 
   tx.feePayer = from.publicKey
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash()
+  const { blockhash, lastValidBlockHeight } = await getBlockhashCached(connection)
   tx.recentBlockhash = blockhash
   tx.sign(from)
   onProgress?.("sending")
@@ -163,7 +149,7 @@ export async function sendSignedTransaction(args: {
   onProgress?: ProgressCallback
 }): Promise<string> {
   const { heliusApiKey, signedTransaction, onProgress } = args
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "confirmed")
   const raw = typeof signedTransaction === "string" ? base64ToBytes(signedTransaction) : signedTransaction
 
   onProgress?.("sending")
@@ -198,18 +184,12 @@ export async function estimateSolTransferNetworkFeeLamports(args: {
   tipLamports?: number
 }): Promise<number> {
   const { heliusApiKey, fromAddress, toAddress, tipLamports = 0 } = args
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "confirmed")
   const from = new PublicKey(fromAddress)
   const to = new PublicKey(toAddress)
 
   const tx = new Transaction()
-  if (tipLamports > 0) {
-    const computeUnits = 200_000
-    const microLamportsTotal = Math.max(0, Math.floor(tipLamports * 1_000_000))
-    const microLamportsPerCU = Math.max(1, Math.floor(microLamportsTotal / computeUnits))
-    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }))
-    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: microLamportsPerCU }))
-  }
+  addPriorityFee(tx, tipLamports)
   // Use 1 lamport; fee is independent of transfer amount
   tx.add(SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports: 1 }))
   tx.feePayer = from
@@ -228,18 +208,17 @@ export async function estimateSolTransferTotalFeesLamports(args: {
   tipLamports?: number
 }): Promise<{ baseFee: number; priorityFee: number; total: number; unitsConsumed: number }> {
   const { heliusApiKey, fromAddress, toAddress, tipLamports = 0 } = args
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "confirmed")
   const from = new PublicKey(fromAddress)
   const to = new PublicKey(toAddress)
 
   const tx = new Transaction()
   let microLamportsPerCU = 0
   if (tipLamports > 0) {
-    const computeUnits = 200_000
-    const microLamportsTotal = Math.max(0, Math.floor(tipLamports * 1_000_000))
+    const computeUnits = COMPUTE_UNITS_DEFAULT
+    const microLamportsTotal = Math.max(0, Math.floor(tipLamports * MICRO_LAMPORTS_PER_LAMPORT))
     microLamportsPerCU = Math.max(1, Math.floor(microLamportsTotal / computeUnits))
-    tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: computeUnits }))
-    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: microLamportsPerCU }))
+    addPriorityFee(tx, tipLamports)
   }
   tx.add(SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports: 1 }))
   tx.feePayer = from
@@ -250,10 +229,58 @@ export async function estimateSolTransferTotalFeesLamports(args: {
   const fee = await connection.getFeeForMessage(message, "confirmed")
   const baseFee = fee?.value ?? 5000
   // Conservative estimate: assume up to the set compute unit limit
-  const unitsConsumed = microLamportsPerCU > 0 ? 200_000 : 0
-  const priorityFee = microLamportsPerCU > 0 ? Math.floor((unitsConsumed * microLamportsPerCU) / 1_000_000) : 0
+  const unitsConsumed = microLamportsPerCU > 0 ? COMPUTE_UNITS_DEFAULT : 0
+  const priorityFee = microLamportsPerCU > 0 ? Math.floor((unitsConsumed * microLamportsPerCU) / MICRO_LAMPORTS_PER_LAMPORT) : 0
   const total = baseFee + priorityFee
   return { baseFee, priorityFee, total, unitsConsumed }
+}
+
+/** Parse a trade transaction to extract actual token delta and SOL used/received for a given user */
+export async function extractTradeFromTransaction(args: {
+  heliusApiKey: string
+  signature: string
+  userAddress: string
+  tokenMint: string
+}): Promise<{ tokens: number; side: "buy" | "sell"; solLamports?: number } | null> {
+  const { heliusApiKey, signature, userAddress, tokenMint } = args
+  try {
+    const connection = getHeliusConnection(heliusApiKey, "confirmed")
+    const tx = await connection.getParsedTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 })
+    if (!tx || !tx.meta) return null
+    const pre = (tx.meta.preTokenBalances || []) as any[]
+    const post = (tx.meta.postTokenBalances || []) as any[]
+
+    const match = (arr: any[]) => arr.find((b: any) => String(b.mint) === tokenMint && (String(b.owner || "") === userAddress))
+    const preB = match(pre)
+    const postB = match(post)
+    if (!preB && !postB) return null
+    const decimals = Number((postB?.uiTokenAmount?.decimals ?? preB?.uiTokenAmount?.decimals) ?? 6)
+    const preRaw = BigInt(String(preB?.uiTokenAmount?.amount ?? preB?.amount ?? "0"))
+    const postRaw = BigInt(String(postB?.uiTokenAmount?.amount ?? postB?.amount ?? "0"))
+    const diffRaw = postRaw - preRaw
+    const side: "buy" | "sell" = diffRaw >= BigInt(0) ? "buy" : "sell"
+    const tokens = Math.abs(Number(diffRaw)) / Math.pow(10, decimals)
+
+    // Compute SOL delta excluding fee when possible
+    let solLamports: number | undefined
+    try {
+      const keys: string[] = (tx.transaction as any).message.accountKeys.map((k: any) => String(k.pubkey || k))
+      const idx = keys.findIndex((k) => k === userAddress)
+      if (idx >= 0) {
+        const preLamports = Number((tx.meta.preBalances || [])[idx] || 0)
+        const postLamports = Number((tx.meta.postBalances || [])[idx] || 0)
+        const fee = Number(tx.meta.fee || 0)
+        const deltaNet = postLamports - preLamports
+        // Approximate trade lamports by removing fee from net change
+        solLamports = deltaNet >= 0 ? deltaNet + fee : -deltaNet - fee
+        if (solLamports < 0) solLamports = undefined
+      }
+    } catch {}
+
+    return { tokens, side, solLamports }
+  } catch {
+    return null
+  }
 }
 
 // --- Portfolio helpers via Helius RPC ---
@@ -262,14 +289,6 @@ export type HeliusParsedTokenAccount = {
   mint: string
   amountRaw: string
   decimals: number
-}
-
-async function rpcCall<T>(heliusApiKey: string, body: any): Promise<T> {
-  const url = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`
-  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
-  if (!res.ok) throw new Error(`Helius RPC error ${res.status}`)
-  const json = await res.json()
-  return json as T
 }
 
 async function fetchTokenAccountsByOwnerParsed(args: { heliusApiKey: string; owner: string; programId: string }): Promise<HeliusParsedTokenAccount[]> {
@@ -281,7 +300,7 @@ async function fetchTokenAccountsByOwnerParsed(args: { heliusApiKey: string; own
     method: "getTokenAccountsByOwner",
     params: [owner, { programId }, { encoding: "jsonParsed", commitment: "processed" }],
   }
-  const json = await rpcCall<Resp>(heliusApiKey, body)
+  const json = await heliusRpcCall<Resp>(heliusApiKey, body)
   const arr = json?.result?.value ?? []
   const out: HeliusParsedTokenAccount[] = []
   for (const it of arr) {
@@ -320,6 +339,46 @@ export async function fetchWalletTokensHelius(args: { heliusApiKey: string; addr
       }
     })
   return tokens
+}
+
+// --- Asset metadata via Helius DAS getAsset ---
+export type HeliusAssetMeta = { name?: string; symbol?: string; image?: string; decimals?: number; kind?: string }
+
+export async function fetchHeliusAssetMetadata(args: { heliusApiKey: string; id: string }): Promise<HeliusAssetMeta> {
+  const { heliusApiKey, id } = args
+  const body = {
+    jsonrpc: "2.0",
+    id: "1",
+    method: "getAsset",
+    params: { id, options: { showFungible: true } },
+  }
+  try {
+    const json: any = await heliusRpcCall<any>(heliusApiKey, body)
+    const res = json?.result || json?.["result"] || json
+    const content = res?.content || {}
+    const meta = content?.metadata || {}
+    const links = content?.links || {}
+    const tokenInfo = res?.token_info || {}
+    return {
+      name: typeof meta?.name === "string" ? meta.name : undefined,
+      symbol: typeof meta?.symbol === "string" ? meta.symbol : undefined,
+      image: typeof links?.image === "string" ? links.image : undefined,
+      decimals: typeof tokenInfo?.decimals === "number" ? tokenInfo.decimals : undefined,
+      kind: typeof res?.interface === "string" ? res.interface : undefined,
+    }
+  } catch {
+    return {}
+  }
+}
+
+export async function fetchHeliusAssetsMetadataMap(args: { heliusApiKey: string; ids: string[] }): Promise<Record<string, HeliusAssetMeta>> {
+  const { heliusApiKey, ids } = args
+  const unique = Array.from(new Set(ids.filter(Boolean)))
+  if (!unique.length) return {}
+  const results = await Promise.all(unique.map((id) => fetchHeliusAssetMetadata({ heliusApiKey, id }).catch(() => ({}))))
+  const map: Record<string, HeliusAssetMeta> = {}
+  unique.forEach((id, i) => { map[id] = results[i] || {} })
+  return map
 }
 
 

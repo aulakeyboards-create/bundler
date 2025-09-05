@@ -8,6 +8,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Label } from "@/components/ui/label"
 import { Button } from "@/components/ui/button"
 import { usePumpfunLive } from "@/hooks/use-pumpfun-live"
+import { LAMPORTS_PER_SOL, DEFAULT_TOTAL_SUPPLY_TOKENS } from "@/lib/constants"
 
 export function WalletSelector({
   selectedAddresses,
@@ -52,7 +53,7 @@ export function WalletSelector({
     <Card className="w-full p-3">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <Checkbox checked={allSelected} onCheckedChange={toggleAll} indeterminate={indeterminate} id="select-all" />
+          <Checkbox checked={allSelected} onCheckedChange={toggleAll} id="select-all" />
           <Label htmlFor="select-all" className="text-sm">Select all</Label>
         </div>
         <Button variant="outline" size="sm" onClick={() => onChange([])}>Clear</Button>
@@ -61,7 +62,7 @@ export function WalletSelector({
         <div className="space-y-2">
           {wallets.map((w) => {
             const lamports = portfolio.lamportsByAddress[w.address] ?? 0
-            const sol = lamports / 1_000_000_000
+            const sol = lamports / LAMPORTS_PER_SOL
             const tokenArr = (portfolio.tokensByAddress[w.address] ?? [])
             const held = tokenArr.find((t) => t.mint === selectedMint)
             const amountTokens = held ? Number(held.amount || 0) : 0
@@ -70,7 +71,7 @@ export function WalletSelector({
               : lastPriceUsdRef.current || 0
             const valueUsd = amountTokens * priceUsd
             const totalSupplyRaw = metrics?.curve?.tokenTotalSupply
-            const totalSupplyTokens = typeof totalSupplyRaw === "bigint" ? Number(totalSupplyRaw) / 1_000_000 : 1_000_000_000
+            const totalSupplyTokens = typeof totalSupplyRaw === "bigint" ? Number(totalSupplyRaw) / 1_000_000 : DEFAULT_TOTAL_SUPPLY_TOKENS
             const pctSupply = totalSupplyTokens > 0 ? (amountTokens / totalSupplyTokens) * 100 : 0
 
             return (

@@ -7,7 +7,10 @@ import { Button } from "@/components/ui/button"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Card, CardContent } from "@/components/ui/card"
 import { fetchSolBalanceLamports, fetchWalletTokensHelius } from "@/lib/helius"
-import { fetchTokenPrices, PriceMap, fetchJupTokenMetadataForMints } from "@/lib/jup"
+import { PriceMap } from "@/lib/types"
+import { formatUsd } from "@/lib/utils"
+import { fetchConsolidatedTokenMeta } from "@/lib/token-meta"
+import { LAMPORTS_PER_SOL } from "@/lib/constants"
 import { copyText } from "@/lib/clipboard"
 import {
   AlertDialog,
@@ -49,6 +52,7 @@ export function WalletsTable() {
   const [transferForAddress, setTransferForAddress] = useState<string | null>(null)
 
   const wallets = useMemo(() => settings.wallets ?? [], [settings.wallets])
+  const SOL_MINT = "So11111111111111111111111111111111111111112"
 
   useEffect(() => {
     let mounted = true
@@ -66,8 +70,8 @@ export function WalletsTable() {
         const baseRows = wallets.map((w, i) => ({
           label: w.label || "Unnamed",
           address: w.address,
-          sol: lamports[i] / 1_000_000_000,
-          usd: solUsd ? (lamports[i] / 1_000_000_000) * solUsd : 0,
+          sol: lamports[i] / LAMPORTS_PER_SOL,
+          usd: solUsd ? (lamports[i] / LAMPORTS_PER_SOL) * solUsd : 0,
           expanded: false,
         }))
 
@@ -91,27 +95,32 @@ export function WalletsTable() {
     if (!row.expanded && !row.tokens) {
       try {
         const tokens = await fetchWalletTokensHelius({ heliusApiKey: settings.heliusApiKey, address: row.address })
+        // Filter out NFTs by excluding tokens with decimals === 0 and supply 1 if we can detect via metadata later; for now we will fetch metas and filter by interface kind
         const tokenMints = [...new Set((tokens ?? []).map((t) => t.mint))]
         let meta: Record<string, any> = {}
         if (tokenMints.length) {
-          const [priceMap, metaMap] = await Promise.all([
-            fetchTokenPrices(tokenMints).catch(() => ({} as PriceMap)),
-            fetchJupTokenMetadataForMints(tokenMints).catch(() => ({} as Record<string, any>)),
-          ])
+          const { prices: priceMap, metaByMint } = await fetchConsolidatedTokenMeta({ heliusApiKey: settings.heliusApiKey, mints: tokenMints })
           setPrices((p) => ({ ...p, ...priceMap }))
-          meta = metaMap
+          meta = metaByMint
         }
         setRows((cur) => {
           const updated = [...cur]
+          // Filter out NFTs by kind; include fungible only
+          const fungible = (tokens ?? []).filter((t) => {
+            const kind = meta[t.mint]?.kind
+            return kind == null || /Fungible/i.test(String(kind))
+          })
+          // Prepend SOL as a pseudo-asset row for visibility
+          const solRow = { mint: SOL_MINT, amount: String(rows[idx].sol), logo: "/sol.png", symbol: "SOL", name: "Solana" }
           updated[idx] = {
             ...updated[idx],
-            tokens: (tokens ?? []).map((t) => ({
+            tokens: [solRow, ...fungible.map((t) => ({
               mint: t.mint,
               amount: t.amount,
               logo: meta[t.mint]?.icon,
               symbol: meta[t.mint]?.symbol,
               name: meta[t.mint]?.name,
-            })),
+            }))],
           }
           return updated
         })
@@ -164,7 +173,7 @@ export function WalletsTable() {
                       <div className="tabular-nums font-mono text-left w-[120px]">{r.sol.toFixed(4)}</div>
                     </TableCell>
                     <TableCell>
-                      <div className="tabular-nums font-mono text-left w-[100px]">${r.usd.toFixed(2)}</div>
+                      <div className="tabular-nums font-mono text-left w-[100px]">{formatUsd(r.usd)}</div>
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-2">
@@ -258,7 +267,7 @@ export function WalletsTable() {
                             </TableHeader>
                             <TableBody>
                               {(r.tokens ?? []).map((t) => {
-                                const price = prices[t.mint]?.usdPrice ?? 0
+                                const price = t.mint === SOL_MINT ? (solUsd ?? 0) : (prices[t.mint]?.usdPrice ?? 0)
                                 const value = Number(t.amount) * price
                                 return (
                                   <TableRow key={t.mint}>
@@ -284,9 +293,7 @@ export function WalletsTable() {
                                       </div>
                                     </TableCell>
                                     <TableCell>
-                                      <div className="tabular-nums font-mono text-left w-[100px]">
-                                        ${value.toFixed(2)}
-                                      </div>
+                                      <div className="tabular-nums font-mono text-left w-[100px]">{formatUsd(value)}</div>
                                     </TableCell>
                                   </TableRow>
                                 )
@@ -303,7 +310,7 @@ export function WalletsTable() {
           </Table>
         </CardContent>
       </Card>
-      <div className="text-sm text-muted-foreground text-right">Total: ${totalUsd.toFixed(2)}</div>
+      <div className="text-sm text-muted-foreground text-right">Total: {formatUsd(totalUsd)}</div>
 
       {/* Manual copy fallback dialog */}
       <Dialog open={!!secretToShow} onOpenChange={(o) => !o && setSecretToShow(null)}>

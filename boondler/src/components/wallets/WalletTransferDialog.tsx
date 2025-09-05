@@ -26,6 +26,7 @@ import { toast } from "sonner"
 //
 import { useSendTransaction } from "@/hooks/use-send-transaction"
 import { estimateSolTransferNetworkFeeLamports, estimateSolTransferTotalFeesLamports, fetchSolBalanceLamports } from "@/lib/helius"
+import { LAMPORTS_PER_SOL, DEFAULT_EST_NETWORK_FEE_LAMPORTS, DEFAULT_ATA_RENT_LAMPORTS, SLIDER_MAX_PERCENT } from "@/lib/constants"
 
 type WalletTransferDialogProps = {
   open: boolean
@@ -56,7 +57,7 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
     if (!sourceAddress) return []
     const tokens = portfolio.tokensByAddress[sourceAddress] ?? []
     const list: AssetOption[] = [
-      { type: "sol", symbol: "SOL", decimals: 9, balance: sourceLamports / 1_000_000_000 },
+      { type: "sol", symbol: "SOL", decimals: 9, balance: sourceLamports / LAMPORTS_PER_SOL },
       ...tokens.map((t) => ({
         type: "token" as const,
         symbol: t.symbol || t.name || t.mint,
@@ -106,15 +107,15 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
 
   // For transfers: use ONLY the configured priority fee, no bribe
   const priorityFeeSol = settings.transaction.fee || 0
-  const tipLamports = Math.floor(priorityFeeSol * 1_000_000_000)
-  const [estNetworkFeeLamports, setEstNetworkFeeLamports] = useState<number>(5_000)
-  const estAtaRentLamports = 2_100_000 // ~0.0021 SOL
+  const tipLamports = Math.floor(priorityFeeSol * LAMPORTS_PER_SOL)
+  const [estNetworkFeeLamports, setEstNetworkFeeLamports] = useState<number>(DEFAULT_EST_NETWORK_FEE_LAMPORTS)
+  const estAtaRentLamports = DEFAULT_ATA_RENT_LAMPORTS // ~0.0021 SOL
 
   const baseBalance = asset?.balance ?? 0
 
   function handlePercent(pct: number) {
     setPercentValue(pct)
-    const amount = (pct / 100) * baseBalance
+    const amount = (pct / SLIDER_MAX_PERCENT) * baseBalance
     setAmountInput(amount.toString())
   }
 
@@ -141,7 +142,7 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
         }
       } catch {}
       const sendLamports = Math.max(0, lamports - fees)
-      const maxSol = sendLamports / 1_000_000_000
+      const maxSol = sendLamports / LAMPORTS_PER_SOL
       setAmountInput(maxSol.toString())
     } else {
       setAmountInput(asset.balance.toString())
@@ -153,7 +154,7 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
   // Keep slider in sync with amount input
   useEffect(() => {
     if (baseBalance > 0 && amount > 0) {
-      const calculatedPercent = Math.min(100, Math.max(0, (amount / baseBalance) * 100))
+      const calculatedPercent = Math.min(SLIDER_MAX_PERCENT, Math.max(0, (amount / baseBalance) * SLIDER_MAX_PERCENT))
       setPercentValue(Math.round(calculatedPercent))
     } else if (amount === 0) {
       setPercentValue(0)
@@ -174,7 +175,7 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
     if (destination === sourceAddress) return false
     if (amount <= 0) return false
     if (asset.type === "sol") {
-      const lamportsNeeded = Math.floor(amount * 1_000_000_000) + tipLamports + estNetworkFeeLamports
+      const lamportsNeeded = Math.floor(amount * LAMPORTS_PER_SOL) + tipLamports + estNetworkFeeLamports
       return sourceLamports > lamportsNeeded
     } else {
       // Require enough SOL for fees when sending tokens
@@ -218,12 +219,12 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
         } catch {}
         // Adjust down to the true max sendable amount if user-entered amount is too high
         const lamportsAvailableForSend = Math.max(0, currentLamports - est)
-        const lamportsRequested = Math.floor(amount * 1_000_000_000)
+        const lamportsRequested = Math.floor(amount * LAMPORTS_PER_SOL)
         let lamportsToSend = lamportsRequested
         if (lamportsRequested > lamportsAvailableForSend) {
           // Leave zero remainder to avoid rent errors
           lamportsToSend = Math.max(0, lamportsAvailableForSend)
-          const adjustedSol = lamportsToSend / 1_000_000_000
+          const adjustedSol = lamportsToSend / LAMPORTS_PER_SOL
           setAmountInput(adjustedSol.toString())
         }
         if (lamportsToSend <= 0) {
@@ -236,7 +237,7 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
           heliusApiKey,
           fromSecretBase58: fromKp,
           toAddress: destination,
-          amountSol: lamportsToSend / 1_000_000_000,
+          amountSol: lamportsToSend / LAMPORTS_PER_SOL,
           tipLamports: tipLamports,
         })
       } else {
@@ -291,7 +292,7 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
                 <SelectValue placeholder="Select asset" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="SOL">SOL — { (sourceLamports / 1_000_000_000).toFixed(4) }</SelectItem>
+                <SelectItem value="SOL">SOL — { (sourceLamports / LAMPORTS_PER_SOL).toFixed(4) }</SelectItem>
                 {(assets.filter((a) => a.type === "token") as AssetOption[]).map((t) => (
                   <SelectItem key={t.mint} value={t.mint!}>
                     {t.symbol} — {t.balance.toFixed(4)}
@@ -392,14 +393,14 @@ export function WalletTransferDialog({ open, onOpenChange, sourceAddress }: Wall
               <div className="flex items-center justify-between text-sm text-muted-foreground">
                 <span>Fees (priority fee + network)</span>
                 <span className="font-mono text-red-400">
-                  -{((tipLamports + estNetworkFeeLamports) / 1_000_000_000).toFixed(6)} SOL
+                  -{((tipLamports + estNetworkFeeLamports) / LAMPORTS_PER_SOL).toFixed(6)} SOL
                 </span>
               </div>
             ) : (
               <div className="flex items-center justify-between text-sm text-muted-foreground">
                 <span>Network fee (incl. ATA)</span>
                 <span className="font-mono text-red-400">
-                  -{((tipLamports + estNetworkFeeLamports + estAtaRentLamports) / 1_000_000_000).toFixed(6)} SOL
+                  -{((tipLamports + estNetworkFeeLamports + estAtaRentLamports) / LAMPORTS_PER_SOL).toFixed(6)} SOL
                 </span>
               </div>
             )}

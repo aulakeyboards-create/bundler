@@ -4,27 +4,31 @@ import * as React from "react"
 import { Card } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import { usePumpfunLive } from "@/hooks/use-pumpfun-live"
+import { DEFAULT_CHART_HEIGHT, GECKOTERMINAL_POOLS_BASE, GECKOTERMINAL_PARAMS } from "@/lib/constants"
 import { deriveCanonicalPumpPoolPda } from "@/lib/pumpfun"
-import { PublicKey } from "@solana/web3.js"
+import { safePublicKey } from "@/lib/utils"
 
-export function TradingChart({ height = 320, selectedMint }: { height?: number; selectedMint: string | null }) {
+export function TradingChart({ height = DEFAULT_CHART_HEIGHT, selectedMint }: { height?: number; selectedMint: string | null }) {
   const { metrics } = usePumpfunLive(selectedMint)
 
   const poolAddress = React.useMemo(() => {
-    try {
-      const pool = metrics?.amm?.pool as any
-      if (pool && typeof pool.toBase58 === "function") return pool.toBase58()
-    } catch {}
-    try {
-      if (selectedMint) return deriveCanonicalPumpPoolPda({ mint: new PublicKey(selectedMint) }).toBase58()
-    } catch {}
+    const pool = metrics?.amm?.pool as any
+    if (pool && typeof pool.toBase58 === "function") return pool.toBase58()
+    if (selectedMint) {
+      const pk = safePublicKey(selectedMint)
+      if (pk) {
+        try {
+          return deriveCanonicalPumpPoolPda({ mint: pk }).toBase58()
+        } catch {}
+      }
+    }
     return null
   }, [metrics, selectedMint])
 
   const src = React.useMemo(() => {
     if (!poolAddress) return null
-    const base = "https://www.geckoterminal.com/solana/pools/"
-    const params = "?embed=1&info=0&swaps=0&light_chart=0&chart_type=market_cap&resolution=5m&bg_color=111827"
+    const base = GECKOTERMINAL_POOLS_BASE
+    const params = GECKOTERMINAL_PARAMS
     return `${base}${poolAddress}${params}`
   }, [poolAddress])
 

@@ -70,17 +70,14 @@ export function useSendTransaction() {
 
   const sendBatch = useCallback(async (tasks: Array<{ kind: "sol" | "spl" | "signed"; args: any }>) => {
     if (!tasks.length) return [] as string[]
-    const results: string[] = []
-    for (let i = 0; i < tasks.length; i++) {
-      const t = tasks[i]
-      const sig = await withTimeout<string>(async (onProgress) => {
+    const promises = tasks.map((t) =>
+      withTimeout<string>(async (onProgress) => {
         if (t.kind === "sol") return sendSolTransfer({ ...t.args, onProgress })
         if (t.kind === "spl") return sendSplTransfer({ ...t.args, onProgress })
         return sendSignedTransaction({ ...t.args, onProgress })
       })
-      results.push(sig)
-    }
-    return results
+    )
+    return Promise.all(promises)
   }, [withTimeout])
 
   return { sendSol, sendSpl, sendBatch }

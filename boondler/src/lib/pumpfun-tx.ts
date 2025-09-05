@@ -2,7 +2,6 @@ import {
   PublicKey,
   SystemProgram,
   Transaction,
-  ComputeBudgetProgram,
   Connection,
   TransactionInstruction,
 } from "@solana/web3.js"
@@ -23,8 +22,16 @@ import {
   deriveBondingCurvePda,
   deriveCanonicalPumpPoolPda,
   deriveAmmGlobalConfigPda,
+  deriveEventAuthority,
+  deriveGlobalVolumeAccumulator,
+  deriveUserVolumeAccumulator,
+  derivePumpFeesConfig,
+  derivePumpCreatorVault,
 } from "@/lib/pumpfun"
 import BN from "bn.js"
+import { addComputeBudgetMicrolamports } from "@/lib/tx"
+import { getHeliusConnection, getBlockhashCached } from "@/lib/rpc"
+import { BLOCKHASH_TTL_MS, DEFAULT_CACHE_TTL_MS, LAMPORTS_PER_SOL, SLIPPAGE_SLIDER_MIN } from "@/lib/constants"
 import { PumpSdk, getBuyTokenAmountFromSolAmount, getSellSolAmountFromTokenAmount } from "@pump-fun/pump-sdk"
 import { PumpAmmSdk } from "@pump-fun/pump-swap-sdk"
 
@@ -35,9 +42,7 @@ import { PumpAmmSdk } from "@pump-fun/pump-swap-sdk"
 const curveCreatorCache = new Map<string, PublicKey>() // mint -> creator
 const ataExistsCache = new Map<string, boolean>() // `${owner}-${mint}` -> exists
 const poolAtaCache = new Map<string, { baseAta: PublicKey; quoteAta: PublicKey }>() // poolPda -> ATAs
-const connectionCache = new Map<string, Connection>() // heliusApiKey -> Connection
-let blockhashCache: { value: { blockhash: string; lastValidBlockHeight: number }; expiresAtMs: number } | null = null
-const BLOCKHASH_TTL_MS = 1500
+// blockhash caching centralized in rpc.ts; constants in constants.ts
 // Cached global state bits we need for fast Pump trades
 let pumpGlobalFeeRecipientCache: PublicKey | null = null
 // Optional cache for AMM pool info that we sometimes read (coin creator route)
@@ -45,7 +50,6 @@ const ammPoolInfoCache = new Map<string, { coinCreatorVaultAta: PublicKey | null
 
 // --- SDK clients + state caches (parity with scripts/simulate.ts) ---
 type Cached<T> = { value: T; expiresAtMs: number }
-const DEFAULT_CACHE_TTL_MS = 1000
 const sdkClientsCache = new Map<string, { connection: Connection; pump: PumpSdk; amm: PumpAmmSdk }>()
 let pumpGlobalCache: Cached<any> | null = null
 const pumpBuyStateCache = new Map<string, Cached<any>>()
@@ -55,7 +59,7 @@ const ammSwapStateCache = new Map<string, Cached<any>>()
 function getSdkClients(heliusApiKey: string): { connection: Connection; pump: PumpSdk; amm: PumpAmmSdk } {
   const cached = sdkClientsCache.get(heliusApiKey)
   if (cached) return cached
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "processed")
   const pump = new PumpSdk(connection)
   const amm = new PumpAmmSdk(connection)
   const entry = { connection, pump, amm }
@@ -111,15 +115,7 @@ type CommonOpts = {
   priorityFeeMicrolamports?: number // compute unit price
 }
 
-function getConnection(heliusApiKey: string): Connection {
-  const existing = connectionCache.get(heliusApiKey)
-  if (existing) return existing
-  const http = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`
-  const ws = `wss://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`
-  const conn = new Connection(http, { commitment: "processed", wsEndpoint: ws })
-  connectionCache.set(heliusApiKey, conn)
-  return conn
-}
+// Use shared getHeliusConnection instead of a local connection cache
 
 function u64LE(value: bigint | number): Buffer {
   // Portable little-endian u64 encoding that works in browsers (no Buffer.writeBigUInt64LE)
@@ -148,15 +144,7 @@ const AMM_IX = {
   sell: Uint8Array.from([51, 230, 133, 164, 1, 127, 131, 173]),
 }
 
-// Event authority seed in both programs: "__event_authority"
-const EVENT_AUTH_SEED = Buffer.from("__event_authority")
-
-// Global/user volume accumulator seeds
-const GLOBAL_VOL_SEED = Buffer.from("global_volume_accumulator")
-const USER_VOL_SEED = Buffer.from("user_volume_accumulator")
-
-// Pump Fees: fee_config PDA = ["fee_config", CONFIG_PROGRAM_ID] on the Fees program
-const FEE_CONFIG_SEED = Buffer.from("fee_config")
+// Seeds centralized in pumpfun.ts
 
 // Defaults from docs (safe fallback; caller can override)
 const DEFAULT_PUMP_FEE_RECIPIENT = new PublicKey("62qc2CNXwrYqQScmEdiZFFAnJR262PxWEuNQtxfafNgV")
@@ -178,56 +166,19 @@ async function ensureAtaInstruction(
   return { ata, createIx: createAssociatedTokenAccountInstruction(payer, ata, owner, mint, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID) }
 }
 
-function deriveEventAuthority(programId: PublicKey): PublicKey {
-  const [pda] = PublicKey.findProgramAddressSync([EVENT_AUTH_SEED], programId)
-  return pda
-}
-
-function deriveGlobalVolumeAccumulator(programId: PublicKey): PublicKey {
-  const [pda] = PublicKey.findProgramAddressSync([GLOBAL_VOL_SEED], programId)
-  return pda
-}
-
-function deriveUserVolumeAccumulator(programId: PublicKey, user: PublicKey): PublicKey {
-  const [pda] = PublicKey.findProgramAddressSync([USER_VOL_SEED, user.toBuffer()], programId)
-  return pda
-}
-
-function derivePumpCreatorVault(creator: PublicKey): PublicKey {
-  const [pda] = PublicKey.findProgramAddressSync([Buffer.from("creator-valt").slice(0, 12), Buffer.from("creator-vault").slice(0, 13), Buffer.from([])], PUMP_PROGRAM_ID)
-  // The above is a sentinel; we compute properly next line. Keep types happy.
-  const seeds = [Buffer.from("creator-vault"), creator.toBuffer()]
-  const [vault] = PublicKey.findProgramAddressSync(seeds, PUMP_PROGRAM_ID)
-  return vault
-}
-
-function derivePumpFeesConfig(configProgramId: PublicKey): PublicKey {
-  const [pda] = PublicKey.findProgramAddressSync([FEE_CONFIG_SEED, configProgramId.toBuffer()], PUMP_FEES_PROGRAM_ID)
-  return pda
-}
+// PDA helpers centralized in pumpfun.ts
 
 function buildComputeBudgetIxs(priorityFeeMicrolamports?: number) {
-  const ixs: any[] = []
-  if (priorityFeeMicrolamports && priorityFeeMicrolamports > 0) {
-    ixs.push(ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }))
-    ixs.push(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: Math.floor(priorityFeeMicrolamports) }))
-  }
-  return ixs
+  const tx = new Transaction()
+  addComputeBudgetMicrolamports(tx, priorityFeeMicrolamports)
+  return tx.instructions
 }
 
-async function getBlockhashCached(connection: Connection): Promise<{ blockhash: string; lastValidBlockHeight: number }> {
-  const now = Date.now()
-  if (blockhashCache && now < blockhashCache.expiresAtMs) {
-    return blockhashCache.value
-  }
-  const res = await connection.getLatestBlockhash("processed")
-  blockhashCache = { value: res, expiresAtMs: now + BLOCKHASH_TTL_MS }
-  return res
-}
+// Blockhash cache centralized in rpc.ts
 
 export async function warmPumpGlobalCache(heliusApiKey: string): Promise<void> {
   if (pumpGlobalFeeRecipientCache) return
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "processed")
   const info = await connection.getAccountInfo(PUMP_GLOBAL_PDA, "processed")
   if (!info) return
   const global = decodeGlobalAccount(info.data as Uint8Array)
@@ -244,7 +195,7 @@ export function getCachedPumpFeeRecipient(): string | null {
 
 export async function warmAmmPoolCache(args: { mint: string; heliusApiKey: string }): Promise<void> {
   const { mint, heliusApiKey } = args
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "processed")
   const baseMint = new PublicKey(mint)
   const pool = deriveCanonicalPumpPoolPda({ mint: baseMint, quoteMint: WSOL_MINT })
   const key = pool.toBase58()
@@ -266,7 +217,7 @@ export async function warmAmmPoolCache(args: { mint: string; heliusApiKey: strin
 }
 
 export async function warmBlockhash(heliusApiKey: string): Promise<void> {
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "processed")
   await getBlockhashCached(connection)
 }
 
@@ -309,7 +260,7 @@ export async function buildPumpBuyTransaction(args: {
   feeRecipient?: string
 } & CommonOpts): Promise<Transaction> {
   const { mint, user, heliusApiKey } = args
-  const connection = getConnection(heliusApiKey)
+  const { connection } = getSdkClients(heliusApiKey)
   const mintPk = new PublicKey(mint)
   const { pump } = getSdkClients(heliusApiKey)
 
@@ -392,9 +343,9 @@ export async function buildPumpBuyTransaction(args: {
       fetchPumpGlobalCached(pump, ttlMs),
       fetchPumpBuyStateCached(pump, mintPk, user.publicKey, ttlMs),
     ])
-    const solLamports = new BN(Math.floor(args.amountSol * 1_000_000_000))
+    const solLamports = new BN(Math.floor(args.amountSol * LAMPORTS_PER_SOL))
     const amount = getBuyTokenAmountFromSolAmount({ global, feeConfig: null, mintSupply: curve.tokenTotalSupply, bondingCurve: curve, amount: solLamports })
-    const slippage = Math.max(0, Number(args.slippagePercent ?? 1))
+    const slippage = Math.max(SLIPPAGE_SLIDER_MIN, Number(args.slippagePercent ?? 1))
     // build ixs via SDK, then wrap in our Transaction with CU budget and cached blockhash
     const ixs = await pump.buyInstructions({ global, bondingCurveAccountInfo, bondingCurve: curve, associatedUserAccountInfo, mint: mintPk, user: user.publicKey, solAmount: solLamports, amount, slippage })
     const tx = new Transaction()
@@ -437,7 +388,7 @@ export async function buildPumpSellTransaction(args: {
   feeRecipient?: string
 } & CommonOpts): Promise<Transaction> {
   const { mint, user, heliusApiKey } = args
-  const connection = getConnection(heliusApiKey)
+  const { connection } = getSdkClients(heliusApiKey)
   const mintPk = new PublicKey(mint)
   const { pump } = getSdkClients(heliusApiKey)
 
@@ -545,7 +496,7 @@ export async function buildPumpAmmBuyTransaction(args: {
 } & CommonOpts): Promise<Transaction> {
   const { mint, user, heliusApiKey } = args
   const protocolFeeRecipient = new PublicKey(args.protocolFeeRecipient ?? DEFAULT_PUMP_FEE_RECIPIENT)
-  const connection = getConnection(heliusApiKey)
+  const { connection } = getSdkClients(heliusApiKey)
   const baseMint = new PublicKey(mint)
   const quoteMint = WSOL_MINT
   const { amm } = getSdkClients(heliusApiKey)
@@ -660,8 +611,8 @@ export async function buildPumpAmmBuyTransaction(args: {
   if (typeof args.amountSol === "number" && isFinite(args.amountSol) && args.amountSol > 0) {
     const ttlMs = DEFAULT_CACHE_TTL_MS
     const { swapState } = await fetchAmmSwapStateCached(amm, baseMint, user.publicKey, ttlMs)
-    const solLamports = new BN(Math.floor(args.amountSol * 1_000_000_000))
-    const slippage = Math.max(0, Number(args.slippagePercent ?? 1))
+    const solLamports = new BN(Math.floor(args.amountSol * LAMPORTS_PER_SOL))
+    const slippage = Math.max(SLIPPAGE_SLIDER_MIN, Number(args.slippagePercent ?? 1))
     const ixs = await amm.buyQuoteInput(swapState, solLamports, slippage)
     const tx = new Transaction()
     buildComputeBudgetIxs(args.priorityFeeMicrolamports).forEach((i) => tx.add(i))
@@ -703,7 +654,7 @@ export async function buildPumpAmmSellTransaction(args: {
 } & CommonOpts): Promise<Transaction> {
   const { mint, user, heliusApiKey } = args
   const protocolFeeRecipient = new PublicKey(args.protocolFeeRecipient ?? DEFAULT_PUMP_FEE_RECIPIENT)
-  const connection = getConnection(heliusApiKey)
+  const { connection } = getSdkClients(heliusApiKey)
   const baseMint = new PublicKey(mint)
   const quoteMint = WSOL_MINT
   const { amm } = getSdkClients(heliusApiKey)
@@ -768,7 +719,7 @@ export async function buildPumpAmmSellTransaction(args: {
     const ttlMs = DEFAULT_CACHE_TTL_MS
     const { swapState } = await fetchAmmSwapStateCached(amm, baseMint, user.publicKey, ttlMs)
     const amountIn = new BN(typeof args.amountTokensRaw === "number" ? Math.floor(args.amountTokensRaw) : (args.amountTokensRaw as any))
-    const slippage = Math.max(0, Number(args.slippagePercent ?? 1))
+    const slippage = Math.max(SLIPPAGE_SLIDER_MIN, Number(args.slippagePercent ?? 1))
     const ixs = await amm.sellBaseInput(swapState, amountIn, slippage)
     const tx = new Transaction()
     buildComputeBudgetIxs(args.priorityFeeMicrolamports).forEach((i) => tx.add(i))
@@ -801,7 +752,7 @@ export async function buildPumpAmmSellTransaction(args: {
 export async function warmPumpCurveCache(args: { mint: string; heliusApiKey: string }): Promise<void> {
   const { mint, heliusApiKey } = args
   if (curveCreatorCache.has(mint)) return
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "confirmed")
   const mintPk = new PublicKey(mint)
   const bondingCurve = deriveBondingCurvePda(mintPk)
   const info = await connection.getAccountInfo(bondingCurve, "confirmed")
@@ -814,7 +765,7 @@ export async function warmAtaCache(args: { owner: PublicKey; mint: string; heliu
   const { owner, mint, heliusApiKey } = args
   const key = `${owner.toBase58()}-${mint}`
   if (ataExistsCache.get(key) === true) return
-  const connection = getConnection(heliusApiKey)
+  const connection = getHeliusConnection(heliusApiKey, "processed")
   const ata = await getAssociatedTokenAddress(new PublicKey(mint), owner, true, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID)
   const info = await connection.getAccountInfo(ata)
   if (info) ataExistsCache.set(key, true)

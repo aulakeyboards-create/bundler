@@ -15,6 +15,7 @@ export type TradeEvent = {
   side: "buy" | "sell"
   amountTokens: number
   amountSol: number
+  signature?: string
 }
 
 export function TradingHistory({ events, maxHeight = 260 }: { events: TradeEvent[]; maxHeight?: number }) {
@@ -36,6 +37,7 @@ export function TradingHistory({ events, maxHeight = 260 }: { events: TradeEvent
                   <TableHead className="text-left w-[140px]">Amount (Tokens)</TableHead>
                   <TableHead className="text-left w-[120px]">Amount (SOL)</TableHead>
                   <TableHead className="text-left w-[80px]">Side</TableHead>
+                  <TableHead className="text-left w-[120px]">Tx</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -54,6 +56,20 @@ export function TradingHistory({ events, maxHeight = 260 }: { events: TradeEvent
                       </span>
                     </TableCell>
                     <TableCell className={e.side === "buy" ? "text-green-600" : "text-red-600"}>{e.side.toUpperCase()}</TableCell>
+                    <TableCell>
+                      {e.signature ? (
+                        <a
+                          href={`https://solscan.io/tx/${e.signature}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs text-blue-600 hover:underline font-mono"
+                        >
+                          {e.signature.slice(0, 8)}…
+                        </a>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      )}
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

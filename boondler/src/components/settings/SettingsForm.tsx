@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
 import { toast } from "sonner"
-import { WSOL_MINT } from "@/lib/constants"
+import { WSOL_MINT, INPUT_STEP_SOL_MEDIUM, INPUT_STEP_SOL_SMALL, SLIPPAGE_SLIDER_MIN, SLIPPAGE_SLIDER_MAX, SETTINGS_SLIPPAGE_SLIDER_STEP } from "@/lib/constants"
 import { fetchSolBalanceLamports } from "@/lib/helius"
 
 type SettingsFormDraft = Pick<Settings, "heliusApiKey" | "trading" | "transaction">
@@ -103,7 +103,7 @@ export function SettingsForm() {
                 <Input
                   key={`sol-${i}`}
                   type="number"
-                  step="0.01"
+                  step={INPUT_STEP_SOL_MEDIUM}
                   value={v}
                   onChange={(e) => {
                     const val = Number(e.target.value)
@@ -150,9 +150,9 @@ export function SettingsForm() {
               <span className="text-sm tabular-nums">{draft.trading.defaultSlippagePercent.toFixed(2)}%</span>
             </div>
             <Slider
-              min={0}
-              max={10}
-              step={0.05}
+              min={SLIPPAGE_SLIDER_MIN}
+              max={SLIPPAGE_SLIDER_MAX}
+              step={SETTINGS_SLIPPAGE_SLIDER_STEP}
               value={[draft.trading.defaultSlippagePercent]}
               onValueChange={([v]) =>
                 setDraft({
@@ -176,7 +176,7 @@ export function SettingsForm() {
             <Input
               id="bribe"
               type="number"
-              step="0.001"
+              step={INPUT_STEP_SOL_SMALL}
               value={draft.transaction.bribe}
               onChange={(e) =>
                 setDraft({
@@ -191,7 +191,7 @@ export function SettingsForm() {
             <Input
               id="fee"
               type="number"
-              step="0.001"
+              step={INPUT_STEP_SOL_SMALL}
               value={draft.transaction.fee}
               onChange={(e) =>
                 setDraft({

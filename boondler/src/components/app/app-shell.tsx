@@ -96,9 +96,9 @@ function AppHotkeys() {
       if (e.key.toLowerCase() === "r" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
         if (isRefreshingPortfolio) return
-        toast.message("Refreshing portfolio values…")
+        const id = toast.loading("Refreshing portfolio values…")
         await refreshPortfolio()
-        toast.success("Portfolio refreshed")
+        toast.success("Portfolio refreshed", { id })
       }
     }
     window.addEventListener("keydown", onKeyDown)

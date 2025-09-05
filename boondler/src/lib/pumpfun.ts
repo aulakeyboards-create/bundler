@@ -1,5 +1,8 @@
-import { Connection, PublicKey, Commitment, ConnectionConfig } from "@solana/web3.js"
+import { Connection, PublicKey, Commitment } from "@solana/web3.js"
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, AccountLayout, MintLayout } from "@solana/spl-token"
+import { WSOL_MINT as WSOL_MINT_STR } from "@/lib/constants"
+import { getHeliusConnection } from "@/lib/rpc"
+import { LAMPORTS_PER_SOL_BIGINT, TOKEN_DECIMALS_DEFAULT, DEFAULT_TOTAL_SUPPLY_TOKENS } from "@/lib/constants"
 
 // Pump.fun program IDs from references
 // Pump program → bonding curve state and migration
@@ -10,7 +13,7 @@ export const PUMP_AMM_PROGRAM_ID = new PublicKey("pAMMBay6oceH9fJKBRHGP5D4bD4sWp
 export const PUMP_FEES_PROGRAM_ID = new PublicKey("pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ")
 
 // Canonical WSOL mint from references
-export const WSOL_MINT = new PublicKey("So11111111111111111111111111111111111111112")
+export const WSOL_MINT = new PublicKey(WSOL_MINT_STR)
 
 // Global config PDA (from docs)
 export const PUMP_GLOBAL_PDA = new PublicKey("4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf")
@@ -84,14 +87,10 @@ export type SubscribeOptions = {
   fetchSolUsd?: () => Promise<number>
 }
 
-const LAMPORTS_PER_SOL = BigInt(1_000_000_000)
-const TOKEN_DECIMALS_DEFAULT = 6 // Pump.fun tokens are 6 decimals based on references
+const LAMPORTS_PER_SOL = LAMPORTS_PER_SOL_BIGINT
 
 function getConnection(heliusApiKey: string, commitment: Commitment = "confirmed"): Connection {
-  const http = `https://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`
-  const ws = `wss://mainnet.helius-rpc.com/?api-key=${encodeURIComponent(heliusApiKey)}`
-  const config: ConnectionConfig = { commitment, wsEndpoint: ws }
-  return new Connection(http, config)
+  return getHeliusConnection(heliusApiKey, commitment)
 }
 
 function getU64(data: Uint8Array, offset: number): bigint {
@@ -194,6 +193,39 @@ export function deriveAmmGlobalConfigPda(): PublicKey {
 
 export function deriveAmmCoinCreatorVaultAuthority(coinCreator: PublicKey): PublicKey {
   const [pda] = PublicKey.findProgramAddressSync([Buffer.from("creator_vault"), coinCreator.toBuffer()], PUMP_AMM_PROGRAM_ID)
+  return pda
+}
+
+// Pump program creator vault PDA (centralized for reuse)
+export function derivePumpCreatorVault(creator: PublicKey): PublicKey {
+  const seeds = [Buffer.from("creator-vault"), creator.toBuffer()]
+  const [vault] = PublicKey.findProgramAddressSync(seeds, PUMP_PROGRAM_ID)
+  return vault
+}
+
+// --- Shared PDAs used across programs (centralized for reuse) ---
+const EVENT_AUTH_SEED = Buffer.from("__event_authority")
+const GLOBAL_VOL_SEED = Buffer.from("global_volume_accumulator")
+const USER_VOL_SEED = Buffer.from("user_volume_accumulator")
+const FEE_CONFIG_SEED = Buffer.from("fee_config")
+
+export function deriveEventAuthority(programId: PublicKey): PublicKey {
+  const [pda] = PublicKey.findProgramAddressSync([EVENT_AUTH_SEED], programId)
+  return pda
+}
+
+export function deriveGlobalVolumeAccumulator(programId: PublicKey): PublicKey {
+  const [pda] = PublicKey.findProgramAddressSync([GLOBAL_VOL_SEED], programId)
+  return pda
+}
+
+export function deriveUserVolumeAccumulator(programId: PublicKey, user: PublicKey): PublicKey {
+  const [pda] = PublicKey.findProgramAddressSync([USER_VOL_SEED, user.toBuffer()], programId)
+  return pda
+}
+
+export function derivePumpFeesConfig(configProgramId: PublicKey): PublicKey {
+  const [pda] = PublicKey.findProgramAddressSync([FEE_CONFIG_SEED, configProgramId.toBuffer()], PUMP_FEES_PROGRAM_ID)
   return pda
 }
 
@@ -355,7 +387,7 @@ export async function subscribePumpAmmState(args: {
     const baseTokens = Number(baseAmountRaw) / 10 ** baseDecimals
     const priceSol = baseTokens > 0 ? quoteSol / baseTokens : 0
     // Market cap uses total token supply (1e9 tokens with 6 decimals as per references). We cannot fetch it from pool; use default 1e9 with TOKEN_DECIMALS_DEFAULT.
-    const totalSupplyTokens = 1_000_000_000 // 1B tokens
+    const totalSupplyTokens = DEFAULT_TOTAL_SUPPLY_TOKENS
     const marketCapSol = priceSol * totalSupplyTokens
     const priceUsd = solUsd ? priceSol * solUsd : undefined
     const marketCapUsd = solUsd ? marketCapSol * solUsd : undefined

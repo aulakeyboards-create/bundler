@@ -7,7 +7,9 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Slider } from "@/components/ui/slider"
+import { SLIDER_MIN_PERCENT, SLIDER_MAX_PERCENT, SLIPPAGE_SLIDER_MIN, SLIPPAGE_SLIDER_MAX, SLIPPAGE_SLIDER_STEP } from "@/lib/constants"
 import { Separator } from "@/components/ui/separator"
+import { formatUsd } from "@/lib/utils"
 import { useAppContext } from "@/contexts/app-context"
 import { usePumpfunLive } from "@/hooks/use-pumpfun-live"
 
@@ -34,11 +36,12 @@ export function TradingActions({
   multiWallet: boolean
   selectedMint: string | null
   selectedAddresses: string[]
-  onSubmit: (params: { mode: "buy" | "sell"; amount: number; kind: "sol" | "percent"; slippage: number }) => void
+  onSubmit: (params: { mode: "buy" | "sell"; amount: number; kind: "sol" | "percent"; slippage: number; distribution?: "per" | "split" }) => void
 }) {
   const [amountInput, setAmountInput] = React.useState("")
   const [percentInput, setPercentInput] = React.useState("")
   const [slippage, setSlippage] = React.useState<number>(defaultSlippagePercent)
+  const [distribution, setDistribution] = React.useState<"per" | "split">("split")
 
   // Live price for USD/SOL preview when selling by percent
   const { portfolio } = useAppContext()
@@ -61,7 +64,7 @@ export function TradingActions({
   const percentClamped = React.useMemo(() => {
     const n = Number(percentInput || 0)
     if (!isFinite(n)) return 0
-    return Math.max(0, Math.min(100, n))
+    return Math.max(SLIDER_MIN_PERCENT, Math.min(SLIDER_MAX_PERCENT, n))
   }, [percentInput])
 
   const totalTokensSelected = React.useMemo(() => {
@@ -75,7 +78,7 @@ export function TradingActions({
   }, [portfolio.tokensByAddress, selectedAddresses, selectedMint])
 
   const tokensToSell = React.useMemo(() => {
-    return totalTokensSelected * (percentClamped / 100)
+    return totalTokensSelected * (percentClamped / SLIDER_MAX_PERCENT)
   }, [totalTokensSelected, percentClamped])
 
   const previewUsd = React.useMemo(() => {
@@ -115,6 +118,25 @@ export function TradingActions({
                 </Button>
               ))}
             </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-sm text-muted-foreground">Distribution:</span>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant={distribution === "per" ? "default" : "secondary"}
+                  onClick={() => setDistribution("per")}
+                >
+                  Per wallet
+                </Button>
+                <Button
+                  size="sm"
+                  variant={distribution === "split" ? "default" : "secondary"}
+                  onClick={() => setDistribution("split")}
+                >
+                  Split
+                </Button>
+              </div>
+            </div>
           </div>
         </TabsContent>
         <TabsContent value="sell" className="space-y-3">
@@ -123,7 +145,7 @@ export function TradingActions({
             <div className="relative">
               <Input id="sell-percent" inputMode="decimal" value={percentInput} onChange={(e) => setPercentInput(e.target.value)} placeholder="0" className="pr-36" />
               <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground font-mono tabular-nums">
-                ${previewUsd.toFixed(2)} / {previewSol.toFixed(4)} SOL
+                {formatUsd(previewUsd)} / {previewSol.toFixed(4)} SOL
               </span>
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
@@ -132,6 +154,11 @@ export function TradingActions({
                   {p}%
                 </Button>
               ))}
+              {!quickPercents.includes(100) && (
+                <Button size="sm" variant="secondary" onClick={() => setQuickAmount(SLIDER_MAX_PERCENT)}>
+                  100%
+                </Button>
+              )}
             </div>
           </div>
         </TabsContent>
@@ -141,7 +168,7 @@ export function TradingActions({
 
       <div className="grid gap-2">
         <Label>Slippage: {slippage}%</Label>
-        <Slider value={[slippage]} onValueChange={(v) => setSlippage(v[0] ?? 0)} min={0} max={10} step={0.1} />
+        <Slider value={[slippage]} onValueChange={(v) => setSlippage(v[0] ?? 0)} min={SLIPPAGE_SLIDER_MIN} max={SLIPPAGE_SLIDER_MAX} step={SLIPPAGE_SLIDER_STEP} />
       </div>
 
       <div className="grid grid-cols-2 gap-3 text-sm">
@@ -156,7 +183,7 @@ export function TradingActions({
       </div>
 
       <Button className="w-full" variant={mode === "buy" ? "default" : "destructive"}
-        onClick={() => onSubmit({ mode, amount: amountNumber, kind: mode === "sell" ? "percent" : "sol", slippage })}
+        onClick={() => onSubmit({ mode, amount: amountNumber, kind: mode === "sell" ? "percent" : "sol", slippage, distribution: mode === "buy" ? distribution : undefined })}
       >
         {mode === "buy" ? "Buy" : "Sell"}
       </Button>

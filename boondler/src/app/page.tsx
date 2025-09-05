@@ -9,9 +9,9 @@ export default function Home() {
   const { portfolio, isRefreshingPortfolio, refreshPortfolio, solUsd } = useAppContext();
 
   const onRefresh = async () => {
-    toast.message("Refreshing portfolio values…");
+    const id = toast.loading("Refreshing portfolio values…");
     await refreshPortfolio();
-    toast.success("Portfolio refreshed");
+    toast.success("Portfolio refreshed", { id });
   };
 
   const totalsUsd = portfolio.totalsUsd;

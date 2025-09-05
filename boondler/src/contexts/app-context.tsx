@@ -1,10 +1,23 @@
 "use client"
 
 import React from "react"
-import { JUP_PRICE_API, WSOL_MINT } from "@/lib/constants"
+import {
+  JUP_PRICE_API,
+  WSOL_MINT,
+  AUTO_REFRESH_SOL_PRICE_INTERVAL_MS,
+  LAMPORTS_PER_SOL,
+  DEFAULT_TRADING_QUICK_SOL_AMOUNTS,
+  DEFAULT_TRADING_QUICK_PERCENTS,
+  DEFAULT_TRADING_SLIPPAGE_PERCENT,
+  DEFAULT_TRANSACTION_BRIBE_SOL,
+  DEFAULT_TRANSACTION_FEE_SOL,
+  PORTFOLIO_AUTO_REFRESH_TTL_MS,
+} from "@/lib/constants"
+import { formatUsd } from "@/lib/utils"
 import { fetchSolBalanceLamports, fetchWalletTokensHelius } from "@/lib/helius"
 import { MoralisPortfolio } from "@/lib/moralis"
-import { fetchTokenPrices, PriceMap, fetchJupTokenMetadataForMints } from "@/lib/jup"
+import { PriceMap } from "@/lib/types"
+import { fetchConsolidatedTokenMeta } from "@/lib/token-meta"
 
 type AppContextValue = {
   solUsd: number | null
@@ -175,7 +188,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     fetchSolPrice()
-    const id = setInterval(fetchSolPrice, 30_000)
+    const id = setInterval(fetchSolPrice, AUTO_REFRESH_SOL_PRICE_INTERVAL_MS)
     return () => clearInterval(id)
   }, [fetchSolPrice])
 
@@ -226,20 +239,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             .map((t) => t.mint)
         )
       )
-      // Fetch prices and metadata in parallel (non-blocking errors)
+      // Fetch prices and metadata via consolidated util
       let tokenPrices: PriceMap = {}
       let tokenMeta: Record<string, any> = {}
       if (uniqueMints.length) {
-        const [prices, meta] = await Promise.all([
-          fetchTokenPrices(uniqueMints).catch(() => ({} as PriceMap)),
-          fetchJupTokenMetadataForMints(uniqueMints).catch(() => ({} as Record<string, any>)),
-        ])
+        const { prices, metaByMint } = await fetchConsolidatedTokenMeta({ heliusApiKey: state.settings.heliusApiKey, mints: uniqueMints })
         tokenPrices = prices
-        tokenMeta = meta
+        tokenMeta = metaByMint
       }
 
       // Compute totals
-      const totalSol = Object.values(lamportsByAddress).reduce((sum, l) => sum + l, 0) / 1_000_000_000
+      const totalSol = Object.values(lamportsByAddress).reduce((sum, l) => sum + l, 0) / LAMPORTS_PER_SOL
       const solUsd = state.solUsd ?? 0
       const totalSolUsd = totalSol * solUsd
       const tokensUsd = Object.values(tokensByAddress).reduce((walletSum, arr) => {
@@ -297,7 +307,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         })
         const tokensByAddress = s.portfolio.tokensByAddress
         const tokenPrices = s.portfolio.tokenPrices
-        const totalSol = Object.values(lamportsByAddress).reduce((sum, l) => sum + l, 0) / 1_000_000_000
+        const totalSol = Object.values(lamportsByAddress).reduce((sum, l) => sum + l, 0) / LAMPORTS_PER_SOL
         const solUsd = s.solUsd ?? 0
         const tokensUsd = Object.values(tokensByAddress).reduce((walletSum, arr) => {
           return (
@@ -371,9 +381,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshPortfolio()
   }, [refreshPortfolio])
 
-  // Global TTL for portfolio: auto refresh silently at 60s
+  // Global TTL for portfolio: auto refresh silently at configured TTL
   React.useEffect(() => {
-    const ttlMs = 60_000
+    const ttlMs = PORTFOLIO_AUTO_REFRESH_TTL_MS
     const last = state.portfolio.lastUpdated
     // If never loaded, do nothing here; initial effect above will load
     if (!last) return
@@ -446,13 +456,13 @@ function getDefaultSettings(): Settings {
     wallets: [],
     keypairs: [],
     trading: {
-      quickAmounts: { sol: [0.1, 0.25, 0.5], percent: [25, 50, 75] },
-      defaultSlippagePercent: 1,
+      quickAmounts: { sol: [...DEFAULT_TRADING_QUICK_SOL_AMOUNTS] as any, percent: [...DEFAULT_TRADING_QUICK_PERCENTS] as any },
+      defaultSlippagePercent: DEFAULT_TRADING_SLIPPAGE_PERCENT,
       selectedMint: null,
     },
     transaction: {
-      bribe: 0.001,
-      fee: 0.0001,
+      bribe: DEFAULT_TRANSACTION_BRIBE_SOL,
+      fee: DEFAULT_TRANSACTION_FEE_SOL,
     },
   }
 }
