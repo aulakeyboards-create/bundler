@@ -61,6 +61,9 @@ export type Settings = {
   heliusApiKey: string
   wallets?: Array<{ label: string; address: string }>
   keypairs?: Array<{ label: string; address: string; secret: string }>
+  appearance?: {
+    theme: "light" | "dark" | "system"
+  }
   trading: {
     quickAmounts: QuickAmounts
     defaultSlippagePercent: number
@@ -455,6 +458,7 @@ function getDefaultSettings(): Settings {
     heliusApiKey: "",
     wallets: [],
     keypairs: [],
+    appearance: { theme: "system" },
     trading: {
       quickAmounts: { sol: [...DEFAULT_TRADING_QUICK_SOL_AMOUNTS] as any, percent: [...DEFAULT_TRADING_QUICK_PERCENTS] as any },
       defaultSlippagePercent: DEFAULT_TRADING_SLIPPAGE_PERCENT,

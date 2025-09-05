@@ -8,15 +8,18 @@ import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { Slider } from "@/components/ui/slider"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { toast } from "sonner"
 import { WSOL_MINT, INPUT_STEP_SOL_MEDIUM, INPUT_STEP_SOL_SMALL, SLIPPAGE_SLIDER_MIN, SLIPPAGE_SLIDER_MAX, SETTINGS_SLIPPAGE_SLIDER_STEP } from "@/lib/constants"
 import { fetchSolBalanceLamports } from "@/lib/helius"
+import { useTheme } from "next-themes"
 
-type SettingsFormDraft = Pick<Settings, "heliusApiKey" | "trading" | "transaction">
+type SettingsFormDraft = Pick<Settings, "heliusApiKey" | "trading" | "transaction" | "appearance">
 
 function getFormFromSettings(s: Settings): SettingsFormDraft {
   return {
     heliusApiKey: s.heliusApiKey,
+    appearance: s.appearance ?? { theme: "system" },
     trading: s.trading,
     transaction: s.transaction,
   }
@@ -24,6 +27,7 @@ function getFormFromSettings(s: Settings): SettingsFormDraft {
 
 export function SettingsForm() {
   const { settings, updateSettings } = useAppContext()
+  const { setTheme } = useTheme()
 
   const [draft, setDraft] = useState<SettingsFormDraft>(getFormFromSettings(settings))
   const [isTestingApis, setIsTestingApis] = useState(false)
@@ -67,6 +71,37 @@ export function SettingsForm() {
 
   return (
     <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle>Appearance</CardTitle>
+          <CardDescription>Choose how the app looks.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-2 w-60">
+            <Label htmlFor="theme">Theme</Label>
+            <Select
+              value={draft.appearance?.theme ?? "system"}
+              onValueChange={(value: "light" | "dark" | "system") => {
+                setTheme(value)
+                setDraft({
+                  ...draft,
+                  appearance: { theme: value },
+                })
+              }}
+            >
+              <SelectTrigger id="theme">
+                <SelectValue placeholder="Select theme" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="system">System</SelectItem>
+                <SelectItem value="light">Light</SelectItem>
+                <SelectItem value="dark">Dark</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader>
           <CardTitle>API Settings</CardTitle>

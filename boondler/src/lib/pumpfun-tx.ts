@@ -31,7 +31,7 @@ import {
 import BN from "bn.js"
 import { addComputeBudgetMicrolamports } from "@/lib/tx"
 import { getHeliusConnection, getBlockhashCached } from "@/lib/rpc"
-import { BLOCKHASH_TTL_MS, DEFAULT_CACHE_TTL_MS, LAMPORTS_PER_SOL, SLIPPAGE_SLIDER_MIN } from "@/lib/constants"
+import { BLOCKHASH_TTL_MS, DEFAULT_CACHE_TTL_MS, LAMPORTS_PER_SOL, SLIPPAGE_SLIDER_MIN, SENDER_TIP_ACCOUNTS, SENDER_MIN_TIP_SOL } from "@/lib/constants"
 import { PumpSdk, getBuyTokenAmountFromSolAmount, getSellSolAmountFromTokenAmount } from "@pump-fun/pump-sdk"
 import { PumpAmmSdk } from "@pump-fun/pump-swap-sdk"
 
@@ -172,6 +172,21 @@ function buildComputeBudgetIxs(priorityFeeMicrolamports?: number) {
   const tx = new Transaction()
   addComputeBudgetMicrolamports(tx, priorityFeeMicrolamports)
   return tx.instructions
+}
+
+function getSenderTipInstruction(from: PublicKey) {
+  try {
+    const arr = SENDER_TIP_ACCOUNTS || []
+    const idx = Math.floor(Math.random() * Math.max(1, arr.length))
+    const to = new PublicKey(arr[idx] || SENDER_TIP_ACCOUNTS[0])
+    const lamports = Math.max(1, Math.floor(SENDER_MIN_TIP_SOL * LAMPORTS_PER_SOL))
+    return SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports })
+  } catch {
+    // Fallback to first known account; safe-guarded above
+    const to = new PublicKey(SENDER_TIP_ACCOUNTS[0])
+    const lamports = Math.max(1, Math.floor(SENDER_MIN_TIP_SOL * LAMPORTS_PER_SOL))
+    return SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports })
+  }
 }
 
 // Blockhash cache centralized in rpc.ts
@@ -352,6 +367,8 @@ export async function buildPumpBuyTransaction(args: {
     buildComputeBudgetIxs(args.priorityFeeMicrolamports).forEach((i) => tx.add(i))
     if (userAtaInfo.createIx) tx.add(userAtaInfo.createIx)
     ixs.forEach((ix) => tx.add(ix))
+    // Required by Helius Sender: add Jito tip transfer
+    tx.add(getSenderTipInstruction(user.publicKey))
     tx.feePayer = user.publicKey
     tx.recentBlockhash = blockhash.blockhash
     return tx
@@ -372,6 +389,8 @@ export async function buildPumpBuyTransaction(args: {
   if (createUserAtaIx) tx.add(createUserAtaIx)
   if (maybeCreateAssocBondingIx) tx.add(maybeCreateAssocBondingIx)
   tx.add(ix)
+  // Required by Helius Sender: add Jito tip transfer
+  tx.add(getSenderTipInstruction(user.publicKey))
   tx.feePayer = user.publicKey
   tx.recentBlockhash = blockhash.blockhash
   return tx
@@ -462,6 +481,8 @@ export async function buildPumpSellTransaction(args: {
     buildComputeBudgetIxs(args.priorityFeeMicrolamports).forEach((i) => tx.add(i))
     if (createUserAtaIx) tx.add(createUserAtaIx)
     ixs.forEach((ix) => tx.add(ix))
+    // Required by Helius Sender: add Jito tip transfer
+    tx.add(getSenderTipInstruction(user.publicKey))
     tx.feePayer = user.publicKey
     tx.recentBlockhash = blockhash.blockhash
     return tx
@@ -479,6 +500,8 @@ export async function buildPumpSellTransaction(args: {
   buildComputeBudgetIxs(args.priorityFeeMicrolamports).forEach((i) => tx.add(i))
   if (createUserAtaIx) tx.add(createUserAtaIx)
   tx.add(ix)
+  // Required by Helius Sender: add Jito tip transfer
+  tx.add(getSenderTipInstruction(user.publicKey))
   tx.feePayer = user.publicKey
   tx.recentBlockhash = blockhash.blockhash
   return tx
@@ -619,6 +642,8 @@ export async function buildPumpAmmBuyTransaction(args: {
     if (userBaseAtaInfo.createIx) tx.add(userBaseAtaInfo.createIx)
     if (userQuoteAtaInfo.createIx) tx.add(userQuoteAtaInfo.createIx)
     ixs.forEach((ix) => tx.add(ix))
+    // Required by Helius Sender: add Jito tip transfer
+    tx.add(getSenderTipInstruction(user.publicKey))
     tx.feePayer = user.publicKey
     tx.recentBlockhash = blockhash.blockhash
     return tx
@@ -637,6 +662,8 @@ export async function buildPumpAmmBuyTransaction(args: {
   if (userBaseAtaInfo.createIx) tx.add(userBaseAtaInfo.createIx)
   if (userQuoteAtaInfo.createIx) tx.add(userQuoteAtaInfo.createIx)
   tx.add(ix)
+  // Required by Helius Sender: add Jito tip transfer
+  tx.add(getSenderTipInstruction(user.publicKey))
   tx.feePayer = user.publicKey
   tx.recentBlockhash = blockhash.blockhash
   return tx
@@ -726,6 +753,8 @@ export async function buildPumpAmmSellTransaction(args: {
     if (userBaseAtaInfo.createIx) tx.add(userBaseAtaInfo.createIx)
     if (userQuoteAtaInfo.createIx) tx.add(userQuoteAtaInfo.createIx)
     ixs.forEach((ix) => tx.add(ix))
+    // Required by Helius Sender: add Jito tip transfer
+    tx.add(getSenderTipInstruction(user.publicKey))
     tx.feePayer = user.publicKey
     tx.recentBlockhash = blockhash.blockhash
     return tx
@@ -743,6 +772,8 @@ export async function buildPumpAmmSellTransaction(args: {
   if (userBaseAtaInfo.createIx) tx.add(userBaseAtaInfo.createIx)
   if (userQuoteAtaInfo.createIx) tx.add(userQuoteAtaInfo.createIx)
   tx.add(ix)
+  // Required by Helius Sender: add Jito tip transfer
+  tx.add(getSenderTipInstruction(user.publicKey))
   tx.feePayer = user.publicKey
   tx.recentBlockhash = blockhash.blockhash
   return tx

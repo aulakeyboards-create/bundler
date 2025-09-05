@@ -153,27 +153,42 @@ export async function sendSignedTransaction(args: {
   const raw = typeof signedTransaction === "string" ? base64ToBytes(signedTransaction) : signedTransaction
 
   onProgress?.("sending")
-  try {
-    const sig = await connection.sendRawTransaction(raw, { skipPreflight: false })
-    onProgress?.("submitted", sig)
-    await connection.confirmTransaction(sig, "processed")
-    onProgress?.("processed", sig)
-    await connection.confirmTransaction(sig, "confirmed")
-    onProgress?.("confirmed", sig)
-    return sig
-  } catch (e: any) {
-    // Surface logs when available
-    try {
-      const logs = await (e?.getLogs?.() as Promise<string[] | undefined>)
-      if (logs && logs.length) {
-        const msg = e?.message ? `${e.message} | Logs: ${logs.join(" | ")}` : `Logs: ${logs.join(" | ")}`
-        const err = new Error(msg)
-        ;(err as any).logs = logs
-        throw err
-      }
-    } catch {}
-    throw e
+  // Send via Helius Sender (HTTPS global endpoint to avoid CORS)
+  const senderEndpoint = "https://sender.helius-rpc.com/fast"
+  const payload = {
+    jsonrpc: "2.0",
+    id: Date.now().toString(),
+    method: "sendTransaction",
+    params: [
+      Buffer.from(raw).toString("base64"),
+      {
+        encoding: "base64",
+        skipPreflight: true,
+        maxRetries: 0,
+      },
+    ],
   }
+  const res = await fetch(senderEndpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  const json = await res.json().catch(() => ({} as any))
+  if (!res.ok || json?.error) {
+    const errMsg = json?.error?.message || `Sender HTTP ${res.status}`
+    throw new Error(errMsg)
+  }
+  const signature: string = json.result
+  onProgress?.("submitted", signature)
+  try {
+    await connection.confirmTransaction(signature, "processed")
+    onProgress?.("processed", signature)
+  } catch {}
+  try {
+    await connection.confirmTransaction(signature, "confirmed")
+    onProgress?.("confirmed", signature)
+  } catch {}
+  return signature
 }
 
 /** Estimate the network fee (not including priority fee) for a SOL transfer */

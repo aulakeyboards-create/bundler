@@ -1,6 +1,6 @@
 "use client"
 
-import { forwardRef, useRef } from "react"
+import { forwardRef, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -15,6 +15,7 @@ interface FileInputProps extends React.InputHTMLAttributes<HTMLInputElement> {
 const FileInput = forwardRef<HTMLInputElement, FileInputProps>(
   ({ className, label, buttonText = "Choose File", onFileSelect, ...props }, ref) => {
     const fileInputRef = useRef<HTMLInputElement>(null)
+    const [selectedName, setSelectedName] = useState<string>("")
 
     const handleButtonClick = () => {
       fileInputRef.current?.click()
@@ -22,6 +23,7 @@ const FileInput = forwardRef<HTMLInputElement, FileInputProps>(
 
     const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
       const file = event.target.files?.[0] ?? null
+      setSelectedName(file?.name ?? "")
       onFileSelect?.(file)
     }
 
@@ -45,8 +47,8 @@ const FileInput = forwardRef<HTMLInputElement, FileInputProps>(
               onChange={handleFileChange}
               {...props}
             />
-            <div className="px-3 py-2 text-sm text-muted-foreground bg-muted rounded-md border">
-              {props.value ? "File selected" : "No file selected"}
+            <div className="px-3 py-2 text-sm text-muted-foreground bg-muted rounded-md border truncate">
+              {selectedName ? selectedName : "No file selected"}
             </div>
           </div>
         </div>
