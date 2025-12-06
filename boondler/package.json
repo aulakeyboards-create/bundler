@@ -7,7 +7,8 @@
     "build": "next build --turbopack",
     "start": "next start",
     "lint": "eslint",
-    "simulate": "tsx scripts/simulate.ts"
+    "simulate": "tsx scripts/simulate.ts",
+    "keygrind": "tsx scripts/keygrinder.ts"
   },
   "dependencies": {
     "@pump-fun/pump-sdk": "latest",
